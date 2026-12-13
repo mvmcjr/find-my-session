@@ -363,6 +363,7 @@ fn draw(f: &mut Frame, a: &App) {
     let words: Vec<String> = a.query.split_whitespace().map(str::to_lowercase).collect();
     let width = right.width.saturating_sub(4).max(1) as usize;
     let mut before_hit = 0; // wrapped rows above the hit message (estimate)
+    let mut hit_rows = 0; // wrapped rows of the hit message
     let mut seen_hit = false;
     let lines: Vec<Line> = a
         .ctx
@@ -383,6 +384,12 @@ fn draw(f: &mut Frame, a: &App) {
             let mut v: Vec<Line> = full.lines().map(|l| highlighted(l, &words, base)).collect();
             v.push(Line::raw(""));
             seen_hit |= m.is_hit;
+            if m.is_hit {
+                hit_rows = v
+                    .iter()
+                    .map(|l| l.width().div_ceil(width).max(1))
+                    .sum::<usize>();
+            }
             if !seen_hit {
                 before_hit += v
                     .iter()
@@ -393,11 +400,14 @@ fn draw(f: &mut Frame, a: &App) {
         })
         .collect();
     let total: usize = lines.iter().map(|l| l.width().div_ceil(width).max(1)).sum();
+    // Show the messages before the hit too; only scroll down when the hit wouldn't fit.
+    let visible = right.height.saturating_sub(2) as usize;
+    let base = (before_hit + hit_rows).saturating_sub(visible).min(before_hit);
     a.ctx_bounds.set((
-        -(before_hit.min(i16::MAX as usize) as i16),
-        total.saturating_sub(before_hit + 1).min(i16::MAX as usize) as i16,
+        -(base.min(i16::MAX as usize) as i16),
+        total.saturating_sub(base + 1).min(i16::MAX as usize) as i16,
     ));
-    let offset = (before_hit as i64 + a.ctx_scroll as i64).clamp(0, u16::MAX as i64) as u16;
+    let offset = (base as i64 + a.ctx_scroll as i64).clamp(0, u16::MAX as i64) as u16;
     let title = if a.ctx_focus {
         "context (focus)"
     } else {
