@@ -362,7 +362,11 @@ fn draw(f: &mut Frame, a: &App) {
     let mut status = a.status();
     let cap = (top.width / 3) as usize; // the query keeps two thirds
     if status.chars().count() > cap {
-        status = status.chars().take(cap.saturating_sub(1)).collect::<String>() + "…";
+        status = status
+            .chars()
+            .take(cap.saturating_sub(1))
+            .collect::<String>()
+            + "…";
     }
     let [q, st] = Layout::horizontal([
         Constraint::Min(1),
@@ -456,7 +460,9 @@ fn draw(f: &mut Frame, a: &App) {
     let total: usize = lines.iter().map(|l| l.width().div_ceil(width).max(1)).sum();
     // Show the messages before the hit too; only scroll down when the hit wouldn't fit.
     let visible = right.height.saturating_sub(2) as usize;
-    let base = (before_hit + hit_rows).saturating_sub(visible).min(before_hit);
+    let base = (before_hit + hit_rows)
+        .saturating_sub(visible)
+        .min(before_hit);
     a.ctx_bounds.set((
         -(base.min(i16::MAX as usize) as i16),
         total.saturating_sub(base + 1).min(i16::MAX as usize) as i16,
@@ -600,7 +606,10 @@ mod tests {
             t.draw(|f| draw(f, &a)).unwrap();
             let s = format!("{}", t.backend());
             let top = s.lines().next().unwrap();
-            assert!(top.contains("> keepalive") && top.contains('…'), "{w}: {top}");
+            assert!(
+                top.contains("> keepalive") && top.contains('…'),
+                "{w}: {top}"
+            );
         }
     }
 
