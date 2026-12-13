@@ -12,11 +12,32 @@ mod harness {
         pub root: tempfile::TempDir,
         pub cache: PathBuf,
         pub offline: bool,
+        /// false: PATH is only the env's bin dir (never the host's, which may hold the real `claude`)
+        pub host_path: bool,
     }
 
     impl Env {
         pub fn path(&self, rel: &str) -> PathBuf {
             self.root.path().join(rel)
+        }
+
+        /// Writes `projects/-home-u-extra/<id>.jsonl`: alternating user/assistant `texts` on `day`,
+        /// cwd = the env's existing `work/proj`.
+        pub fn add_session(&self, id: &str, title: &str, day: &str, texts: &[&str]) {
+            let dir = self.path("projects/-home-u-extra");
+            std::fs::create_dir_all(&dir).unwrap();
+            let cwd = self.path("work/proj");
+            let mut out = format!("{{\"type\":\"ai-title\",\"aiTitle\":\"{title}\"}}\n");
+            for (i, t) in texts.iter().enumerate() {
+                let role = if i % 2 == 0 { "user" } else { "assistant" };
+                out.push_str(&format!(
+                    "{{\"type\":\"{role}\",\"cwd\":\"{}\",\"timestamp\":\"{day}T10:{:02}:{:02}Z\",\"message\":{{\"role\":\"{role}\",\"content\":\"{t}\"}}}}\n",
+                    cwd.display(),
+                    i / 60,
+                    i % 60
+                ));
+            }
+            std::fs::write(dir.join(format!("{id}.jsonl")), out).unwrap();
         }
     }
 
@@ -53,7 +74,7 @@ mod harness {
         );
         std::fs::write(&claude, script).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Env { cache: r.join("cache"), root, offline: true }
+        Env { cache: r.join("cache"), root, offline: true, host_path: true }
     }
 
     pub struct Fms {
@@ -78,8 +99,11 @@ mod harness {
             if env.offline {
                 cmd.env("FMS_OFFLINE", "1");
             }
-            let path = std::env::var("PATH").unwrap_or_default();
-            cmd.env("PATH", format!("{}:{path}", env.path("bin").display()));
+            let bin = env.path("bin").display().to_string();
+            match std::env::var("PATH") {
+                Ok(path) if env.host_path => cmd.env("PATH", format!("{bin}:{path}")),
+                _ => cmd.env("PATH", bin),
+            }
             let child = pair.slave.spawn_command(cmd).unwrap();
             drop(pair.slave);
             let mut rd = pair.master.try_clone_reader().unwrap();
@@ -318,4 +342,64 @@ fn missing_projects_dir_shows_index_error() {
     std::fs::remove_dir_all(env.path("projects")).unwrap();
     let f = Fms::start(&env);
     f.wait_for("index error:", T);
+}
+
+#[test]
+fn new_query_selects_best_hit_not_previous_row() {
+    let env = env_with_fixtures();
+    let filler = "lorem ipsum dolor sit amet ".repeat(8);
+    let weak = format!("{filler}zapword {filler}");
+    env.add_session("cccc", "Newest weak match", "2026-12-05", &[&weak]);
+    env.add_session("dddd", "Older strong match", "2026-11-15", &["zapword", "zapword again"]);
+    let mut f = Fms::start(&env);
+    f.wait_for("Older strong match", T);
+    f.wait_for("Newest weak match", T);
+    let s = f.wait_for("PlayPort reconnect debugging", T);
+    // the newest session is row 0 (selected) of the recent list
+    assert!(s.find("Newest weak match").unwrap() < s.find("PlayPort reconnect debugging").unwrap());
+    f.send("zapword");
+    let s = f.wait_for("2 hits", T);
+    assert!(s.find("Older strong match").unwrap() < s.find("Newest weak match").unwrap(), "{s}");
+    f.send("\r");
+    let (code, _, _) = f.wait_exit(T);
+    assert_eq!(code, 0);
+    let called = std::fs::read_to_string(env.path("claude-called")).unwrap();
+    assert!(called.lines().collect::<Vec<_>>().ends_with(&["--resume", "dddd"]), "{called}");
+}
+
+#[test]
+fn tab_scrolls_through_the_whole_session() {
+    let env = env_with_fixtures();
+    let texts: Vec<String> = (0..40)
+        .map(|i| if i == 2 { "needleword here".into() } else { format!("line m{i}x") })
+        .collect();
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    env.add_session("eeee", "Long session", "2026-12-06", &refs);
+    let mut f = Fms::start(&env);
+    f.wait_for("Long session", T);
+    f.send("needleword");
+    let s = f.wait_for("1 hits", T);
+    assert!(s.contains("m5x") && !s.contains("m6x"), "{s}"); // hit ± 3 only
+    f.send("\t");
+    f.wait_for("context (focus)", T);
+    for _ in 0..60 {
+        f.send("\x1b[B");
+    }
+    let s = f.wait_for("m30x", T);
+    assert!(!s.contains("needleword here"), "scrolled past the hit:\n{s}");
+}
+
+#[test]
+fn missing_claude_reports_cannot_run() {
+    let mut env = env_with_fixtures();
+    env.host_path = false;
+    std::fs::remove_file(env.path("bin/claude")).unwrap();
+    let mut f = Fms::start(&env);
+    f.wait_for("PlayPort reconnect debugging", T);
+    f.send("keepalive");
+    f.wait_for("1 hits", T);
+    f.send("\r");
+    let (code, screen, _) = f.wait_exit(T);
+    assert_eq!(code, 1);
+    assert!(screen.contains("fms: cannot run `claude`:"), "{screen}");
 }

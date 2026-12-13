@@ -20,7 +20,8 @@ const DEBOUNCE: Duration = Duration::from_millis(80);
 pub struct Item {
     pub row: SessionRow,
     pub msg_rowid: i64,
-    pub hits: usize,
+    /// keyword-matched messages; `None` in the recent list
+    pub hits: Option<usize>,
     pub dir: Option<PathBuf>,
 }
 
@@ -107,8 +108,14 @@ impl App {
             .min(self.items.len().saturating_sub(1));
     }
     /// Applies a search result; on error keeps the old list and reports it.
-    pub fn apply_search(&mut self, r: Result<Vec<Item>>) {
+    /// A `new_query` selects the top hit; a rerun keeps the selected session.
+    pub fn apply_search(&mut self, r: Result<Vec<Item>>, new_query: bool) {
         match r {
+            Ok(items) if new_query => {
+                self.items = items;
+                self.sel = 0;
+                self.ctx_scroll = 0;
+            }
             Ok(items) => self.set_items(items),
             Err(e) => self.msg = Some(format!("search error: {e}")),
         }
@@ -171,8 +178,11 @@ fn query_items(
     q: &str,
     dirs: &mut HashMap<String, Option<PathBuf>>,
 ) -> Result<Vec<Item>> {
-    let found: Vec<(String, i64, usize)> = if q.trim().is_empty() {
-        db.recent(50)?.into_iter().map(|(s, r)| (s, r, 0)).collect()
+    let found: Vec<(String, i64, Option<usize>)> = if q.trim().is_empty() {
+        db.recent(50)?
+            .into_iter()
+            .map(|(s, r)| (s, r, None))
+            .collect()
     } else {
         let qvec = emb
             .try_lock()
@@ -180,7 +190,7 @@ fn query_items(
             .and_then(|mut g| g.as_mut().and_then(|e| e.query(q).ok()));
         search(db, q, qvec.as_deref(), 50)?
             .into_iter()
-            .map(|h| (h.session_id, h.msg_rowid, h.hits))
+            .map(|h| (h.session_id, h.msg_rowid, Some(h.hits)))
             .collect()
     };
     let ids: Vec<String> = found.iter().map(|f| f.0.clone()).collect();
@@ -209,18 +219,40 @@ fn query_items(
         .collect())
 }
 
-fn refresh(db: &Db, emb: &SharedEmbedder, a: &mut App) {
+/// `new_query`: the typed query changed (select the top hit); else a rerun for new index data.
+fn refresh(db: &Db, emb: &SharedEmbedder, a: &mut App, new_query: bool) {
     let r = query_items(db, emb, &a.query, &mut a.dirs);
-    a.apply_search(r);
+    a.apply_search(r, new_query);
     load_ctx(db, a);
 }
 
-fn load_ctx(db: &Db, a: &mut App) {
+/// Searches the typed query once it is due: `Some(now)` after the debounce, `None` at once (Enter).
+fn search_typed(db: &Db, emb: &SharedEmbedder, a: &mut App, now: Option<Instant>) -> bool {
+    let due = match now {
+        Some(t) => a.take_due(t),
+        None => a.take_pending(),
+    };
+    if due {
+        refresh(db, emb, a, true);
+    }
+    due
+}
+
+fn toggle_focus(db: &Db, a: &mut App) {
+    a.ctx_focus = !a.ctx_focus;
     a.ctx_scroll = 0;
-    a.ctx = a
-        .items
-        .get(a.sel)
-        .and_then(|i| db.context(i.msg_rowid, 3).ok())
+    load_ctx(db, a);
+}
+
+/// Hit ± 3 messages, or the whole session while the pane has focus; keeps the scroll while the hit stays.
+fn load_ctx(db: &Db, a: &mut App) {
+    let hit = a.items.get(a.sel).map(|i| i.msg_rowid);
+    if a.ctx.iter().find(|m| m.is_hit).map(|m| m.rowid) != hit {
+        a.ctx_scroll = 0;
+    }
+    let radius = if a.ctx_focus { i32::MAX.into() } else { 3 };
+    a.ctx = hit
+        .and_then(|h| db.context(h, radius).ok())
         .unwrap_or_default();
 }
 
@@ -244,7 +276,7 @@ fn event_loop(
 ) -> Result<Option<(PathBuf, String)>> {
     let mut a = App::new();
     term.draw(|f| draw(f, &a))?; // first paint before any slow work
-    refresh(db, emb, &mut a);
+    refresh(db, emb, &mut a, false);
     loop {
         term.draw(|f| draw(f, &a))?;
         let wait = a.last_input.map_or(Duration::from_millis(100), |t| {
@@ -261,9 +293,7 @@ fn event_loop(
                     KeyCode::Esc => return Ok(None),
                     KeyCode::Char('c') if ctrl => return Ok(None),
                     KeyCode::Enter => {
-                        if a.take_pending() {
-                            refresh(db, emb, &mut a); // Enter must act on the typed query, not the stale list
-                        }
+                        search_typed(db, emb, &mut a, None); // Enter must act on the typed query, not the stale list
                         let r = |row: &SessionRow| {
                             resolve_dir(row.cwd.as_deref(), &row.project_dir, Path::new("/"))
                         };
@@ -271,7 +301,7 @@ fn event_loop(
                             return Ok(Some((d, id)));
                         }
                     }
-                    KeyCode::Tab => a.ctx_focus = !a.ctx_focus,
+                    KeyCode::Tab => toggle_focus(db, &mut a),
                     KeyCode::Up | KeyCode::Down => {
                         let d = if k.code == KeyCode::Up { -1 } else { 1 };
                         if a.ctx_focus {
@@ -287,15 +317,13 @@ fn event_loop(
                 }
             }
         }
-        if a.take_due(Instant::now()) {
-            refresh(db, emb, &mut a);
-        }
+        search_typed(db, emb, &mut a, Some(Instant::now()));
         let mut rerun = false;
         while let Ok(p) = rx.try_recv() {
             rerun |= a.on_progress(p);
         }
         if rerun && a.last_input.is_none() {
-            refresh(db, emb, &mut a);
+            refresh(db, emb, &mut a, false);
         }
     }
 }
@@ -331,7 +359,11 @@ fn draw(f: &mut Frame, a: &App) {
         Constraint::Length(1),
     ])
     .areas(f.area());
-    let status = a.status();
+    let mut status = a.status();
+    let cap = (top.width / 3) as usize; // the query keeps two thirds
+    if status.chars().count() > cap {
+        status = status.chars().take(cap.saturating_sub(1)).collect::<String>() + "…";
+    }
     let [q, st] = Layout::horizontal([
         Constraint::Min(1),
         Constraint::Length(status.chars().count() as u16 + 1),
@@ -354,10 +386,10 @@ fn draw(f: &mut Frame, a: &App) {
             .items
             .iter()
             .map(|i| {
-                let hits = if i.hits > 0 {
-                    format!(" · {} hits", i.hits)
-                } else {
-                    String::new()
+                let hits = match i.hits {
+                    Some(0) => " · similar".into(), // found by meaning only
+                    Some(n) => format!(" · {n} hits"),
+                    None => String::new(),
                 };
                 let gone = if i.dir.is_none() {
                     " · folder gone"
@@ -464,7 +496,7 @@ mod tests {
                 updated_at: "2026-11-01T10:00:00Z".into(),
             },
             msg_rowid: 1,
-            hits: 3,
+            hits: Some(3),
             dir: dir.map(PathBuf::from),
         }
     }
@@ -475,6 +507,117 @@ mod tests {
             item("b", "Beta title", None),
         ]);
         a
+    }
+
+    fn fixture_db() -> Db {
+        let mut db = Db::open_in_memory().unwrap();
+        for n in ["-home-u-proj/aaaa.jsonl", "-home-u-other/bbbb.jsonl"] {
+            let s = crate::parse::parse_session(&crate::testutil::fx(n)).unwrap();
+            db.replace_session(n, 1, 1, &s).unwrap();
+        }
+        db
+    }
+
+    #[test]
+    fn new_query_selects_top_hit_on_both_paths() {
+        let db = fixture_db();
+        let emb: SharedEmbedder = Default::default();
+        let hits = search(&db, "the", None, 50).unwrap();
+        assert_eq!(hits.len(), 2);
+        let second = hits[1].session_id.clone();
+        for enter in [false, true] {
+            let mut a = App::new();
+            refresh(&db, &emb, &mut a, false);
+            a.sel = a.items.iter().position(|i| i.row.id == second).unwrap();
+            a.ctx_scroll = 2;
+            let t = Instant::now();
+            "the".chars().for_each(|c| a.type_char(c, t));
+            let now = (!enter).then_some(t + DEBOUNCE);
+            assert!(search_typed(&db, &emb, &mut a, now));
+            assert_eq!(a.sel, 0, "enter={enter}");
+            assert_ne!(a.items[0].row.id, second);
+            assert_eq!(a.ctx_scroll, 0);
+        }
+    }
+
+    #[test]
+    fn ctx_scroll_kept_while_hit_unchanged() {
+        let db = fixture_db();
+        let emb: SharedEmbedder = Default::default();
+        let mut a = App::new();
+        refresh(&db, &emb, &mut a, false);
+        a.ctx_scroll = 1;
+        refresh(&db, &emb, &mut a, false); // a progress rerun
+        assert_eq!(a.ctx_scroll, 1);
+        a.move_sel(1);
+        load_ctx(&db, &mut a);
+        assert_eq!(a.ctx_scroll, 0);
+    }
+
+    #[test]
+    fn focus_loads_whole_session() {
+        use crate::parse::{Msg, Session};
+        let mut db = Db::open_in_memory().unwrap();
+        let msgs = (0..20)
+            .map(|i| Msg {
+                seq: i,
+                role: "user".into(),
+                ts: format!("2026-01-01T00:00:{i:02}Z"),
+                text: format!("m{i}x"),
+            })
+            .collect();
+        let s = Session {
+            id: "s".into(),
+            project_dir: "-x".into(),
+            cwd: None,
+            title: None,
+            msgs,
+        };
+        db.replace_session("f", 1, 1, &s).unwrap();
+        let emb: SharedEmbedder = Default::default();
+        let mut a = App::new();
+        a.query = "m10x".into();
+        refresh(&db, &emb, &mut a, true);
+        assert_eq!(a.ctx.len(), 7);
+        toggle_focus(&db, &mut a);
+        assert_eq!(a.ctx.len(), 20);
+        let hit: Vec<_> = a.ctx.iter().filter(|m| m.is_hit).collect();
+        assert!(hit.len() == 1 && hit[0].text == "m10x");
+        let mut t = Terminal::new(TestBackend::new(120, 12)).unwrap();
+        t.draw(|f| draw(f, &a)).unwrap();
+        assert!(format!("{}", t.backend()).contains("▶ you: m10x"));
+        toggle_focus(&db, &mut a);
+        assert_eq!(a.ctx.len(), 7);
+    }
+
+    #[test]
+    fn long_status_leaves_query_visible() {
+        for w in [60, 120] {
+            let mut a = App::new();
+            a.query = "keepalive".into();
+            a.msg = Some(format!("search error: {}", "x".repeat(200)));
+            let mut t = Terminal::new(TestBackend::new(w, 10)).unwrap();
+            t.draw(|f| draw(f, &a)).unwrap();
+            let s = format!("{}", t.backend());
+            let top = s.lines().next().unwrap();
+            assert!(top.contains("> keepalive") && top.contains('…'), "{w}: {top}");
+        }
+    }
+
+    #[test]
+    fn vector_only_rows_say_similar() {
+        let mut a = App::new();
+        a.query = "q".into();
+        let mut v = item("v", "Vec only", Some("/tmp"));
+        v.hits = Some(0);
+        let mut r = item("r", "Recent", Some("/tmp"));
+        r.hits = None;
+        a.set_items(vec![v, r]);
+        let mut t = Terminal::new(TestBackend::new(120, 10)).unwrap();
+        t.draw(|f| draw(f, &a)).unwrap();
+        let s = format!("{}", t.backend());
+        assert_eq!(s.matches("similar").count(), 1, "{s}");
+        assert!(!s.contains("0 hits"));
     }
 
     #[test]
@@ -556,7 +699,7 @@ mod tests {
         let emb: SharedEmbedder = Default::default();
         let r = query_items(&db, &emb, "x", &mut HashMap::new());
         assert!(r.is_err());
-        a.apply_search(r);
+        a.apply_search(r, false);
         assert_eq!(a.items.len(), 2);
         assert!(a.msg.as_deref().unwrap().starts_with("search error: "));
     }

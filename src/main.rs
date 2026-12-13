@@ -33,7 +33,7 @@ fn real_main() -> Result<()> {
         tx,
     );
     if let Some((dir, id)) = tui::run(db, emb, rx)? {
-        eprintln!("fms: {}", resume::exec_resume(&dir, &id));
+        eprintln!("fms: cannot run `claude`: {}", resume::exec_resume(&dir, &id));
         std::process::exit(1);
     }
     Ok(())

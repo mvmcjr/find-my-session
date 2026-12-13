@@ -1,7 +1,7 @@
 use crate::db::Db;
 use anyhow::Result;
 use rusqlite::OptionalExtension;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct Hit {
     pub session_id: String,
@@ -56,6 +56,7 @@ pub fn search(db: &Db, q: &str, qvec: Option<&[f32]>, limit: usize) -> Result<Ve
         fts_list(db, "fts_words", fts_query(q, 1, true))?,
         fts_list(db, "fts_tri", fts_query(q, 3, false))?,
     ];
+    let keyword: HashSet<i64> = lists.iter().flatten().copied().collect();
     if let Some(v) = qvec {
         lists.push(vec_list(db, v)?);
     }
@@ -69,15 +70,16 @@ pub fn search(db: &Db, q: &str, qvec: Option<&[f32]>, limit: usize) -> Result<Ve
         let Some(sid) = sess.query_row([rowid], |r| r.get::<_, String>(0)).optional()? else {
             continue;
         };
+        let kw = usize::from(keyword.contains(&rowid)); // `hits` counts keyword matches only
         match idx.get(&sid) {
-            Some(&i) => order[i].hits += 1,
+            Some(&i) => order[i].hits += kw,
             None => {
                 idx.insert(sid.clone(), order.len());
                 order.push(Hit {
                     session_id: sid,
                     msg_rowid: rowid,
                     score,
-                    hits: 1,
+                    hits: kw,
                 });
             }
         }
@@ -199,6 +201,21 @@ mod tests {
             .unwrap();
         let h = search(&d, "keepalive", Some(&[0.1f32; 384]), 50).unwrap();
         assert_eq!(h[0].session_id, "aaaa");
+    }
+    #[test]
+    fn hits_count_keyword_matches_only() {
+        let mut d = db();
+        let rows: Vec<_> = d
+            .pending_embeddings(100)
+            .unwrap()
+            .into_iter()
+            .map(|(r, t)| (r, t, vec![0.1f32; 384]))
+            .collect();
+        d.store_embeddings(&rows).unwrap();
+        let h = search(&d, "keepalive", Some(&[0.1f32; 384]), 50).unwrap();
+        let hits = |id: &str| h.iter().find(|x| x.session_id == id).unwrap().hits;
+        assert_eq!(hits("aaaa"), 1);
+        assert_eq!(hits("bbbb"), 0);
     }
     #[test]
     fn rrf_rewards_agreement() {
