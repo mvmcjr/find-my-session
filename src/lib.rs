@@ -2,6 +2,7 @@ pub mod db;
 pub mod embed;
 pub mod index;
 pub mod parse;
+pub mod resume;
 pub mod search;
 
 #[cfg(test)]
