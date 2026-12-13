@@ -204,6 +204,14 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn pending_count(&self) -> Result<usize> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM messages WHERE rowid NOT IN (SELECT rowid FROM vec)",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize)
+    }
+
     pub fn store_embeddings(&mut self, rows: &[(i64, Vec<f32>)]) -> Result<()> {
         let tx = self.conn.transaction()?;
         for (rowid, v) in rows {
@@ -293,8 +301,10 @@ mod tests {
         load(&mut db, "-home-u-proj/aaaa.jsonl", "a.jsonl");
         let p = db.pending_embeddings(10).unwrap();
         assert_eq!(p.len(), 3);
+        assert_eq!(db.pending_count().unwrap(), 3);
         db.store_embeddings(&[(p[0].0, vec![0.0; 384])]).unwrap();
         assert_eq!(db.pending_embeddings(10).unwrap().len(), 2);
+        assert_eq!(db.pending_count().unwrap(), 2);
     }
 
     #[test]

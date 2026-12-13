@@ -70,11 +70,12 @@ pub fn embed_pending(
     emb: &SharedEmbedder,
     on: &mut dyn FnMut(usize, usize),
 ) -> Result<()> {
+    if emb.lock().unwrap().is_none() {
+        return Ok(());
+    }
+    let total = db.pending_count()?;
     let mut done = 0;
     loop {
-        if emb.lock().unwrap().is_none() {
-            return Ok(());
-        }
         let batch = db.pending_embeddings(32)?;
         if batch.is_empty() {
             return Ok(());
@@ -87,8 +88,7 @@ pub fn embed_pending(
         let rows: Vec<_> = batch.iter().map(|(r, _)| *r).zip(vecs).collect();
         db.store_embeddings(&rows)?;
         done += rows.len();
-        // shortcut: total is a running estimate (done + this batch), not a count query
-        on(done, done + db.pending_embeddings(1)?.len());
+        on(done, total);
     }
 }
 
@@ -114,12 +114,14 @@ fn run(
     emb: &SharedEmbedder,
     tx: &Sender<Progress>,
 ) -> Result<()> {
+    if offline {
+        let _ = tx.send(Progress::ModelUnavailable("offline".into()));
+    }
     let mut db = Db::open(db_path)?;
     sync_files(&mut db, root, &mut |done, total| {
         let _ = tx.send(Progress::Files { done, total });
     })?;
     if offline {
-        let _ = tx.send(Progress::ModelUnavailable("offline".into()));
         return Ok(());
     }
     if emb.lock().unwrap().is_none() {
@@ -131,9 +133,13 @@ fn run(
             }
         }
     }
-    embed_pending(&mut db, emb, &mut |done, total| {
+    // rows stay pending after an error; the next run retries them
+    if let Err(e) = embed_pending(&mut db, emb, &mut |done, total| {
         let _ = tx.send(Progress::Embeds { done, total });
-    })
+    }) {
+        let _ = tx.send(Progress::ModelUnavailable(e.to_string()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -241,5 +247,21 @@ mod tests {
         }
         assert!(offline);
         assert!(!ids(&Db::open(&dbp).unwrap(), "keepalive").is_empty());
+    }
+
+    #[test]
+    fn bad_entries_missing_root_and_mtime_only_change() {
+        let t = root();
+        std::fs::create_dir_all(t.path().join("-home-u-proj/x.jsonl")).unwrap();
+        let mut db = Db::open_in_memory().unwrap();
+        assert_eq!(sync_files(&mut db, t.path(), &mut |_, _| {}).unwrap(), 2);
+        assert!(sync_files(&mut db, &t.path().join("nope"), &mut |_, _| {}).is_err());
+        let f = std::fs::File::options()
+            .write(true)
+            .open(t.path().join("-home-u-other/bbbb.jsonl"))
+            .unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(100))
+            .unwrap();
+        assert_eq!(sync_files(&mut db, t.path(), &mut |_, _| {}).unwrap(), 1);
     }
 }
