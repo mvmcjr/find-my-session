@@ -6,7 +6,7 @@
 
 **Architecture:** JSONL sessions are parsed into one row per human/assistant message (injected text stripped) and stored in one SQLite file with two FTS5 tables and a sqlite-vec table. A background thread keeps the index in sync and embeds new messages; the ratatui UI queries all three, fuses with RRF, groups by session and, on Enter, execs `claude --resume` in the session's folder.
 
-**Tech Stack:** Rust 2021, rusqlite 0.44 (`bundled`), sqlite-vec 0.1.9, fastembed 7.8 (default ONNX features), ratatui 0.30, crossterm 0.29, serde_json 1, anyhow 1, dirs 7. Dev: tempfile 3. (All verified to build together on this machine, 2026-12-13.)
+**Tech Stack:** Rust 2021, rusqlite 0.44 (`bundled`), sqlite-vec 0.1.9, fastembed 7.8 (default ONNX features), ratatui 0.30, crossterm 0.29, serde_json 1, anyhow 1, dirs 7. Dev: tempfile 3, portable-pty 0.9, vt100 0.18 (e2e). (All verified to build together on this machine, 2026-12-13.)
 
 **Spec:** `docs/superpowers/specs/2026-12-13-find-my-session-design.md`
 
@@ -21,6 +21,7 @@
 - Each ranked list is top 200; RRF `k = 60`; the UI shows the top 50 sessions; context radius 3 messages; debounce 80 ms.
 - Unknown record types/fields and unparsable lines are skipped, never fatal.
 - If the model can't load (offline), search runs keyword-only and the status line says `keyword-only: <reason>`.
+- Test hooks (the only env vars `fms` reads besides XDG): `FMS_PROJECTS` overrides the sessions root; `FMS_OFFLINE=1` skips loading the model (status `keyword-only: offline`). *(shortcut: env vars instead of CLI flags; add flags if users need them)*
 - Session ids from file stems are passed to `claude` as a separate argv element, never through a shell.
 
 ## Review Focus
@@ -368,7 +369,7 @@ fn fx(p: &str) -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST
 **Interfaces:**
 - Consumes: everything above.
 - Produces: `pub fn run(db: Db, emb: SharedEmbedder, rx: Receiver<Progress>) -> Result<Option<(PathBuf, String)>>` (Some = folder + session id to resume).
-- `main`: build paths (Global Constraints), `create_dir_all`, open `Db`, `SharedEmbedder` = `Arc::new(Mutex::new(None))`, `index::spawn`, `tui::run`; on `Some((dir,id))` print nothing and `exec_resume` (if it returns, print the error and exit 1).
+- `main`: build paths (Global Constraints, including `FMS_PROJECTS`; `FMS_OFFLINE=1` makes `index::spawn` skip the model and send `ModelUnavailable("offline")`), `create_dir_all`, open `Db`, `SharedEmbedder` = `Arc::new(Mutex::new(None))`, `index::spawn`, `tui::run`; on `Some((dir,id))` print nothing and `exec_resume` (if it returns, print the error and exit 1).
 
 Behaviour (from the spec's mockup):
 - Layout: one-line input at top with status at right (`indexing 12/156`, `embedding 300/7000`, `keyword-only: …`, or nothing); results list left 45%; context pane right; key hint line at bottom: `↑↓ select · Enter resume · Tab context · Esc quit`.
@@ -377,6 +378,7 @@ Behaviour (from the spec's mockup):
 - Context pane: `db.context(hit.msg_rowid, 3)`, prefix `you:`/`claude:`, hit message marked with `▶` and bold, query words highlighted. Tab moves focus to the pane, where ↑↓ scroll it (loading more with a larger radius is fine); Tab again returns.
 - On `Progress::Done`/`Files`, re-run the current query.
 - Enter on a resumable row → restore the terminal, return `Some`. On "folder gone" → status line `folder no longer exists`, stay.
+- A non-empty query with no hits shows `no matches` in the results pane.
 - Esc / Ctrl-C → restore the terminal, return `None`. Restore the terminal on panic too (`ratatui::init`/`ratatui::restore` handle this).
 
 - [ ] **Step 1:** Implement `tui.rs` and `main.rs`.
@@ -389,3 +391,73 @@ Behaviour (from the spec's mockup):
 - [ ] **Step 4: Offline check:** `XDG_CACHE_HOME=$(mktemp -d) unshare -rn ./target/release/fms` (no network) → UI opens, status `keyword-only: …`, keyword search works.
 - [ ] **Step 5: Resume check:** select a session, press Enter → `claude` opens that conversation in its folder (quit it right away).
 - [ ] **Step 6:** Commit `feat: tui and resume`.
+
+---
+
+### Task 8: End-to-end tests (real binary in a pseudo-terminal)
+
+**Files:** Create `tests/e2e.rs`, `tests/e2e/harness.rs` (or a `mod harness` in `tests/e2e.rs`).
+
+**Interfaces:**
+- Consumes: the built `fms` binary (`env!("CARGO_BIN_EXE_fms")`), the fixtures, `FMS_PROJECTS`, `FMS_OFFLINE`, `XDG_CACHE_HOME`.
+- Harness (test-only):
+  ```rust
+  struct Fms { /* pty master, child, vt100::Parser fed by a reader thread */ }
+  impl Fms {
+    fn start(env: &Env) -> Fms;                    // 120x30 pty, spawns fms with the Env's vars and PATH = <fake-bin>:$PATH
+    fn screen(&self) -> String;                    // parser.screen().contents()
+    fn wait_for(&self, needle: &str, timeout: Duration) -> String; // polls every 20 ms; panics with the last screen on timeout
+    fn send(&mut self, keys: &str);                // raw bytes: "\r" Enter, "\x1b" Esc, "\t" Tab, "\x1b[B" Down
+    fn wait_exit(self, timeout: Duration) -> (i32, String /* final screen */, bool /* alternate screen still active */);
+  }
+  struct Env { root: TempDir /* projects + cache + fake-bin + work dirs */ }
+  fn env_with_fixtures() -> Env;  // copies both fixtures; rewrites aaaa's "cwd":"/home/u/proj" to an existing <root>/work/proj; FMS_OFFLINE=1
+  ```
+  Fake `claude` (written by `env_with_fixtures`, chmod 755): `#!/bin/sh` that writes `pwd` and `"$@"` (one per line) to `<root>/claude-called` and exits 0.
+
+- [ ] **Step 1: Write the e2e tests** (each uses a fresh `Env`; timeouts 10 s):
+
+```rust
+#[test] fn starts_with_recent_sessions_newest_first() {
+    let f = Fms::start(&env); let s = f.wait_for("PlayPort reconnect debugging", T);
+    assert!(s.find("Deploy the gamma build").unwrap() < s.find("PlayPort reconnect debugging").unwrap());
+    assert!(s.contains("keyword-only"));
+}
+#[test] fn typing_searches_live_and_shows_context() {
+    f.send("keepalive"); let s = f.wait_for("▶", T);
+    assert!(s.contains("PlayPort reconnect debugging"));
+    assert!(s.contains("How do I fix the PlayPort reconnect?"));   // message before the hit
+    assert!(s.contains("conexão caiu de novo"));                   // message after the hit
+    assert!(!s.contains("Deploy the gamma build"));
+}
+#[test] fn injected_memory_finds_nothing() { f.send("zebracorn"); f.wait_for("no matches", T); }
+#[test] fn accent_insensitive() { f.send("conexao"); f.wait_for("PlayPort reconnect debugging", T); }
+#[test] fn enter_resumes_in_session_folder() {
+    f.send("keepalive"); f.wait_for("▶", T); f.send("\r");
+    let (code, _, alt) = f.wait_exit(T); assert_eq!(code, 0); assert!(!alt);
+    let called = std::fs::read_to_string(env.root.path().join("claude-called")).unwrap();
+    assert_eq!(called.lines().collect::<Vec<_>>(), vec![env.root.path().join("work/proj").to_str().unwrap(), "--resume", "aaaa"]);
+}
+#[test] fn folder_gone_does_not_resume() {
+    f.send("gamma"); f.wait_for("folder gone", T); f.send("\r");
+    f.wait_for("folder no longer exists", T);
+    assert!(!env.root.path().join("claude-called").exists());
+}
+#[test] fn esc_quits_and_restores_terminal() { f.send("\x1b"); let (code, _, alt) = f.wait_exit(T); assert_eq!(code, 0); assert!(!alt); }
+#[test] fn second_run_picks_up_new_messages() {
+    // run once, Esc; append a user message "brandnewword" to bbbb; run again; send "brandnewword"; wait_for("Deploy the gamma build")
+}
+#[test] fn rapid_typing_settles_on_final_query() {
+    f.send("zebracorn"); f.send(&"\x7f".repeat(9)); f.send("keepalive");  // backspace x9
+    f.wait_for("PlayPort reconnect debugging", T);
+}
+#[test] #[ignore] fn meaning_search_crosses_languages() {
+    // FMS_OFFLINE unset, XDG_CACHE_HOME=<persistent dir under target/> so the model downloads once;
+    // wait until the status no longer shows "embedding"; send "conexão perdida com o carro" -> "PlayPort reconnect debugging" listed first
+}
+```
+
+- [ ] **Step 2:** `cargo test --test e2e` → all non-ignored pass (they fail first if any Task 7 behaviour is missing; fix in `src/`, not in the test).
+- [ ] **Step 3:** `cargo test --test e2e -- --ignored` → passes (downloads the model once).
+- [ ] **Step 4:** Full suite `cargo test && cargo clippy --all-targets -- -D warnings` → clean.
+- [ ] **Step 5:** Commit `test: end-to-end tests in a pseudo-terminal`.
