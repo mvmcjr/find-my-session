@@ -1,5 +1,6 @@
 pub mod db;
 pub mod parse;
+pub mod search;
 
 #[cfg(test)]
 pub mod testutil {
