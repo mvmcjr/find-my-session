@@ -30,7 +30,7 @@ pub fn parse_session(path: &Path) -> Result<Session> {
     };
     let f = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
     for line in BufRead::split(BufReader::new(f), b'\n') {
-        let Ok(line) = line else { continue };
+        let line = line.with_context(|| format!("read {}", path.display()))?;
         let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
         if s.cwd.is_none() {
             s.cwd = v["cwd"].as_str().map(String::from);
@@ -72,7 +72,29 @@ mod tests {
         assert_eq!(s.title.as_deref(), Some("PlayPort reconnect debugging"));
         assert_eq!(parse_session(&fx("-home-u-other/bbbb.jsonl")).unwrap().cwd, None);
     }
-    #[test] fn skips_truncated_last_line() { assert!(parse_session(&fx("-home-u-proj/aaaa.jsonl")).is_ok()); }
+    #[test] fn skips_truncated_last_line() {
+        let s = parse_session(&fx("-home-u-proj/aaaa.jsonl")).unwrap();
+        assert_eq!(s.msgs.len(), 3);
+        assert!(s.msgs.iter().all(|m| !m.text.contains("rol")));
+    }
+    #[test] fn drops_sidechain_and_api_error_records() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("s.jsonl");
+        std::fs::write(&p, concat!(
+            r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":"sidechainword"}}"#, "\n",
+            r#"{"type":"assistant","isApiErrorMessage":true,"message":{"role":"assistant","content":"errword"}}"#, "\n",
+            r#"{"type":"user","message":{"role":"user","content":"kept"}}"#, "\n")).unwrap();
+        let s = parse_session(&p).unwrap();
+        assert_eq!(s.msgs.len(), 1);
+        assert_eq!(s.msgs[0].text, "kept");
+    }
+    #[test] fn unclosed_tag_drops_to_end() {
+        assert_eq!(clean_text("keep<system-reminder>gone forever"), "keep");
+    }
+    #[test] fn directory_path_is_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(parse_session(d.path()).is_err());
+    }
     #[test] fn strips_injected_blocks_in_block_content() {
         let s = parse_session(&fx("-home-u-other/bbbb.jsonl")).unwrap();
         assert_eq!(s.msgs[0].text, "Deploy the gamma build");
