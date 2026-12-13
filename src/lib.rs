@@ -4,6 +4,7 @@ pub mod index;
 pub mod parse;
 pub mod resume;
 pub mod search;
+pub mod tui;
 
 #[cfg(test)]
 pub mod testutil {

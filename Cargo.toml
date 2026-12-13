@@ -9,7 +9,10 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"
+crossterm = "0.29"
+dirs = "7"
 fastembed = "7"
+ratatui = "0.30"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json = "1.0.157"
 sqlite-vec = "0.1.9"
