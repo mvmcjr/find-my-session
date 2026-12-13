@@ -35,6 +35,7 @@ pub struct App {
     pub last_input: Option<Instant>,
     pub progress: String,
     pub kw_only: Option<String>,
+    pub index_err: Option<String>,
     /// another fms holds the index lock
     pub busy: bool,
     pub msg: Option<String>,
@@ -67,6 +68,7 @@ impl App {
             last_input: None,
             progress: String::new(),
             kw_only: None,
+            index_err: None,
             busy: false,
             msg: None,
             dirs: HashMap::new(),
@@ -147,6 +149,8 @@ impl App {
             Progress::Embeds { done, total } => self.progress = format!("embedding {done}/{total}"),
             Progress::ModelUnavailable(r) => self.kw_only = Some(r),
             Progress::Busy => self.busy = true,
+            Progress::Error(e) => self.index_err = Some(e),
+            Progress::LoadingModel => self.progress = "loading model…".into(),
             Progress::Done => self.progress.clear(),
         }
         rerun
@@ -154,6 +158,7 @@ impl App {
     fn status(&self) -> String {
         self.msg
             .clone()
+            .or_else(|| self.index_err.as_ref().map(|e| format!("index error: {e}")))
             .or_else(|| self.busy.then(|| "index busy (another fms)".into()))
             .or_else(|| self.kw_only.as_ref().map(|r| format!("keyword-only: {r}")))
             .unwrap_or_else(|| self.progress.clone())
@@ -605,6 +610,11 @@ mod tests {
         assert_eq!(a.status(), "index busy (another fms)");
         a.on_progress(Progress::Files { done: 1, total: 2 });
         assert_eq!(a.status(), "keyword-only: offline");
+        a.on_progress(Progress::LoadingModel);
+        assert_eq!(a.progress, "loading model…");
+        a.on_progress(Progress::Error("no such dir".into()));
+        a.on_progress(Progress::Done);
+        assert_eq!(a.status(), "index error: no such dir");
     }
 
     #[test]

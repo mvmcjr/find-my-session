@@ -291,7 +291,7 @@ fn meaning_search_crosses_languages() {
         if s.contains("PlayPort reconnect debugging")
             && !s.contains("embedding")
             && !s.contains("indexing")
-            && !s.contains("downloading")
+            && !s.contains("loading model")
         {
             break;
         }
@@ -310,4 +310,12 @@ fn meaning_search_crosses_languages() {
         assert!(Instant::now() < end, "PlayPort never listed first; last screen:\n{s}");
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+#[test]
+fn missing_projects_dir_shows_index_error() {
+    let env = env_with_fixtures();
+    std::fs::remove_dir_all(env.path("projects")).unwrap();
+    let f = Fms::start(&env);
+    f.wait_for("index error:", T);
 }

@@ -1,7 +1,7 @@
 use crate::db::Db;
 use crate::embed::Embedder;
 use crate::parse::parse_session;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -15,6 +15,10 @@ pub enum Progress {
     ModelUnavailable(String),
     /// another fms holds the index lock; indexing starts once it is released
     Busy,
+    /// the indexer stopped on an error other than the model's
+    Error(String),
+    /// the model is loading (and downloading on first run)
+    LoadingModel,
     Done,
 }
 
@@ -49,7 +53,7 @@ fn list_files(root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 pub fn sync_files(db: &mut Db, root: &Path, on: &mut dyn FnMut(usize, usize)) -> Result<usize> {
-    let files = list_files(root)?;
+    let files = list_files(root).with_context(|| format!("reading {}", root.display()))?;
     db.drop_orphan_vectors()?; // left by a late writer, e.g. an older fms without the index lock
     let mut known = db.file_states()?;
     let total = files.len();
@@ -119,15 +123,27 @@ pub fn spawn(
     tx: Sender<Progress>,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        let _ = run(&db_path, &root, &model_dir, offline, &emb, &tx);
+        if let Err(e) = run(&db_path, &root, &model_dir, offline, &emb, &tx) {
+            let _ = tx.send(Progress::Error(format!("{e:#}")));
+        }
         let _ = tx.send(Progress::Done);
     })
+}
+
+/// Model inference failures mean keyword-only; database errors are index errors.
+fn embed_failure(e: anyhow::Error) -> Progress {
+    if e.downcast_ref::<rusqlite::Error>().is_some() {
+        Progress::Error(format!("{e:#}"))
+    } else {
+        Progress::ModelUnavailable(e.to_string())
+    }
 }
 
 fn load_model(model_dir: &Path, emb: &SharedEmbedder, tx: &Sender<Progress>) {
     if emb.lock().unwrap().is_some() {
         return;
     }
+    let _ = tx.send(Progress::LoadingModel);
     match Embedder::load(model_dir) {
         Ok(e) => *emb.lock().unwrap() = Some(e),
         Err(e) => {
@@ -173,7 +189,7 @@ fn run(
     if let Err(e) = embed_pending(&mut db, emb, &mut |done, total| {
         let _ = tx.send(Progress::Embeds { done, total });
     }) {
-        let _ = tx.send(Progress::ModelUnavailable(e.to_string()));
+        let _ = tx.send(embed_failure(e));
     }
     Ok(())
 }
@@ -339,6 +355,32 @@ mod tests {
             }
         }
         assert!(files);
+    }
+
+    #[test]
+    fn missing_root_is_an_index_error() {
+        let dbf = tempfile::tempdir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let emb: SharedEmbedder = Arc::new(Mutex::new(None));
+        let root = dbf.path().join("nope");
+        spawn(dbf.path().join("index.db"), root, dbf.path().join("models"), true, emb, tx);
+        let mut err = None;
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
+                Progress::Error(e) => err = Some(e),
+                Progress::Done => break,
+                _ => {}
+            }
+        }
+        assert!(err.unwrap().contains("nope"));
+    }
+
+    #[test]
+    fn only_model_failures_mean_keyword_only() {
+        let db_err = anyhow::Error::from(rusqlite::Error::InvalidQuery);
+        assert!(matches!(embed_failure(db_err), Progress::Error(_)));
+        let model_err = anyhow::anyhow!("onnx failed");
+        assert!(matches!(embed_failure(model_err), Progress::ModelUnavailable(r) if r == "onnx failed"));
     }
 
     #[test]
