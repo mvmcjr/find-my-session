@@ -1,4 +1,3 @@
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 
 /// Folder to resume in: the recorded cwd if it exists, else the project dir name decoded against disk.
@@ -44,10 +43,16 @@ fn search(root: &Path, done: &Path, cur: &str, toks: &[&str]) -> Option<PathBuf>
 
 /// Replaces this process with `claude --resume <id>` in `dir`; only returns on failure.
 pub fn exec_resume(dir: &Path, session_id: &str) -> std::io::Error {
-    std::process::Command::new("claude")
-        .args(["--resume", session_id])
-        .current_dir(dir)
-        .exec()
+    let mut cmd = std::process::Command::new("claude");
+    cmd.args(["--resume", session_id]).current_dir(dir);
+    #[cfg(unix)]
+    return std::os::unix::process::CommandExt::exec(&mut cmd);
+    // No exec on Windows: run claude as a child and exit with its status.
+    #[cfg(not(unix))]
+    match cmd.status() {
+        Ok(s) => std::process::exit(s.code().unwrap_or(1)),
+        Err(e) => e,
+    }
 }
 
 #[cfg(test)]
