@@ -1,4 +1,5 @@
 pub mod db;
+pub mod embed;
 pub mod parse;
 pub mod search;
 

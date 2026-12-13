@@ -41,12 +41,23 @@ fn fts_list(db: &Db, table: &str, q: Option<String>) -> Result<Vec<i64>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-// qvec is ignored until the vector leg lands; add its list to `lists` below.
-pub fn search(db: &Db, q: &str, _qvec: Option<&[f32]>, limit: usize) -> Result<Vec<Hit>> {
-    let lists = vec![
+fn vec_list(db: &Db, qvec: &[f32]) -> Result<Vec<i64>> {
+    let blob: Vec<u8> = qvec.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let mut st = db
+        .conn
+        .prepare("SELECT rowid FROM vec WHERE embedding MATCH ?1 AND k = 200 ORDER BY distance")?;
+    let rows = st.query_map([blob], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn search(db: &Db, q: &str, qvec: Option<&[f32]>, limit: usize) -> Result<Vec<Hit>> {
+    let mut lists = vec![
         fts_list(db, "fts_words", fts_query(q, 1, true))?,
         fts_list(db, "fts_tri", fts_query(q, 3, false))?,
     ];
+    if let Some(v) = qvec {
+        lists.push(vec_list(db, v)?);
+    }
     let mut sess = db
         .conn
         .prepare("SELECT session_id FROM messages WHERE rowid = ?1")?;
@@ -128,6 +139,44 @@ mod tests {
     #[test]
     fn empty_query_is_empty() {
         assert!(search(&db(), "  ", None, 50).unwrap().is_empty());
+    }
+    #[test]
+    fn search_without_vectors() {
+        let q = [0.1f32; 384];
+        let h = search(&db(), "keepalive", Some(&q), 50).unwrap();
+        assert_eq!(h[0].session_id, "aaaa");
+    }
+    #[test]
+    fn vector_leg_ranks_nearest() {
+        let mut d = db();
+        let hit: i64 = d
+            .conn
+            .query_row(
+                "SELECT rowid FROM messages WHERE text LIKE '%Done, gamma is live.%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let all: Vec<i64> = d
+            .conn
+            .prepare("SELECT rowid FROM messages")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let unit = |i: usize| {
+            let mut v = vec![0f32; 384];
+            v[i] = 1.0;
+            v
+        };
+        let rows: Vec<_> = all
+            .iter()
+            .map(|&r| (r, unit(usize::from(r != hit))))
+            .collect();
+        d.store_embeddings(&rows).unwrap();
+        let h = search(&d, "zzzznomatch", Some(&unit(0)), 50).unwrap();
+        assert_eq!(h[0].session_id, "bbbb");
     }
     #[test]
     fn rrf_rewards_agreement() {
