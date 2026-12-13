@@ -230,10 +230,8 @@ impl Db {
     }
 
     pub fn drop_orphan_vectors(&self) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM vec WHERE rowid NOT IN (SELECT rowid FROM messages)",
-            [],
-        )?;
+        self.conn
+            .execute("DELETE FROM vec WHERE rowid NOT IN (SELECT rowid FROM messages)", [])?;
         Ok(())
     }
 }

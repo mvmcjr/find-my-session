@@ -19,10 +19,7 @@ fn search(root: &Path, done: &Path, cur: &str, toks: &[&str]) -> Option<PathBuf>
     // Finishing `cur` starts a new component; prune if the parents don't exist.
     let next = |new: String, rest: &[&str]| {
         let d = done.join(cur);
-        root.join(&d)
-            .is_dir()
-            .then(|| search(root, &d, &new, rest))
-            .flatten()
+        root.join(&d).is_dir().then(|| search(root, &d, &new, rest)).flatten()
     };
     if tok.is_empty() {
         // "--x" is "/.x"
@@ -30,16 +27,8 @@ fn search(root: &Path, done: &Path, cur: &str, toks: &[&str]) -> Option<PathBuf>
         return next(format!(".{t}"), rest);
     }
     next(tok.to_string(), rest)
-        .or_else(|| {
-            (!cur.is_empty())
-                .then(|| search(root, done, &format!("{cur}-{tok}"), rest))
-                .flatten()
-        })
-        .or_else(|| {
-            (!cur.is_empty())
-                .then(|| search(root, done, &format!("{cur}.{tok}"), rest))
-                .flatten()
-        })
+        .or_else(|| (!cur.is_empty()).then(|| search(root, done, &format!("{cur}-{tok}"), rest)).flatten())
+        .or_else(|| (!cur.is_empty()).then(|| search(root, done, &format!("{cur}.{tok}"), rest)).flatten())
 }
 
 /// Replaces this process with `claude --resume <id>` in `dir`; only returns on failure.
@@ -59,10 +48,7 @@ mod tests {
     fn prefers_existing_cwd() {
         let t = tempfile::tempdir().unwrap();
         let c = t.path().to_str().unwrap();
-        assert_eq!(
-            resolve_dir(Some(c), "-x", Path::new("/nope")),
-            Some(t.path().into())
-        );
+        assert_eq!(resolve_dir(Some(c), "-x", Path::new("/nope")), Some(t.path().into()));
     }
 
     #[test]
@@ -71,23 +57,14 @@ mod tests {
         let t = t.path();
         create_dir_all(t.join("home/u/find-my-session")).unwrap();
         create_dir_all(t.join("home/u/.config/x.y")).unwrap();
-        assert_eq!(
-            resolve_dir(None, "-home-u-find-my-session", t),
-            Some(t.join("home/u/find-my-session"))
-        );
-        assert_eq!(
-            resolve_dir(None, "-home-u--config-x-y", t),
-            Some(t.join("home/u/.config/x.y"))
-        );
+        assert_eq!(resolve_dir(None, "-home-u-find-my-session", t), Some(t.join("home/u/find-my-session")));
+        assert_eq!(resolve_dir(None, "-home-u--config-x-y", t), Some(t.join("home/u/.config/x.y")));
     }
 
     #[test]
     fn missing_folder_is_none() {
         let t = tempfile::tempdir().unwrap();
-        assert_eq!(
-            resolve_dir(Some("/nope/gone"), "-nope-gone", t.path()),
-            None
-        );
+        assert_eq!(resolve_dir(Some("/nope/gone"), "-nope-gone", t.path()), None);
     }
 
     #[test]
@@ -105,10 +82,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let t = t.path();
         create_dir_all(t.join("a/b")).unwrap();
-        assert_eq!(
-            resolve_dir(Some("/nope/gone"), "-a-b", t),
-            Some(t.join("a/b"))
-        );
+        assert_eq!(resolve_dir(Some("/nope/gone"), "-a-b", t), Some(t.join("a/b")));
     }
 
     #[test]

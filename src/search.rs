@@ -67,10 +67,7 @@ pub fn search(db: &Db, q: &str, qvec: Option<&[f32]>, limit: usize) -> Result<Ve
     let mut idx: HashMap<String, usize> = HashMap::new();
     for (rowid, score) in rrf(&lists, 60.0) {
         // a vec row can outlive its message if another fms rewrote the session meanwhile
-        let Some(sid) = sess
-            .query_row([rowid], |r| r.get::<_, String>(0))
-            .optional()?
-        else {
+        let Some(sid) = sess.query_row([rowid], |r| r.get::<_, String>(0)).optional()? else {
             continue;
         };
         let kw = usize::from(keyword.contains(&rowid)); // `hits` counts keyword matches only
@@ -184,9 +181,7 @@ mod tests {
             .map(|&r| {
                 let text: String = d
                     .conn
-                    .query_row("SELECT text FROM messages WHERE rowid = ?1", [r], |x| {
-                        x.get(0)
-                    })
+                    .query_row("SELECT text FROM messages WHERE rowid = ?1", [r], |x| x.get(0))
                     .unwrap();
                 (r, text, unit(usize::from(r != hit)))
             })

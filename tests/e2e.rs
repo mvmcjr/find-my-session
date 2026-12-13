@@ -74,12 +74,7 @@ mod harness {
         );
         std::fs::write(&claude, script).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Env {
-            cache: r.join("cache"),
-            root,
-            offline: true,
-            host_path: true,
-        }
+        Env { cache: r.join("cache"), root, offline: true, host_path: true }
     }
 
     pub struct Fms {
@@ -93,12 +88,7 @@ mod harness {
     impl Fms {
         pub fn start(env: &Env) -> Fms {
             let pair = native_pty_system()
-                .openpty(PtySize {
-                    rows: 30,
-                    cols: 120,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                })
+                .openpty(PtySize { rows: 30, cols: 120, pixel_width: 0, pixel_height: 0 })
                 .unwrap();
             let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_fms"));
             cmd.env_clear();
@@ -118,11 +108,7 @@ mod harness {
             drop(pair.slave);
             let mut rd = pair.master.try_clone_reader().unwrap();
             let writer = pair.master.take_writer().unwrap();
-            let parser = Arc::new(Mutex::new(vt100::Parser::new(
-                std::num::NonZeroU16::new(30).unwrap(),
-                std::num::NonZeroU16::new(120).unwrap(),
-                0,
-            )));
+            let parser = Arc::new(Mutex::new(vt100::Parser::new(std::num::NonZeroU16::new(30).unwrap(), std::num::NonZeroU16::new(120).unwrap(), 0)));
             let p = parser.clone();
             let reader = std::thread::spawn(move || {
                 let mut buf = [0u8; 4096];
@@ -133,13 +119,7 @@ mod harness {
                     p.lock().unwrap().process(&buf[..n]);
                 }
             });
-            Fms {
-                writer,
-                child,
-                parser,
-                reader: Some(reader),
-                _master: pair.master,
-            }
+            Fms { writer, child, parser, reader: Some(reader), _master: pair.master }
         }
 
         pub fn screen(&self) -> String {
@@ -153,10 +133,7 @@ mod harness {
                 if s.contains(needle) {
                     return s;
                 }
-                assert!(
-                    Instant::now() < end,
-                    "timed out waiting for {needle:?}; last screen:\n{s}"
-                );
+                assert!(Instant::now() < end, "timed out waiting for {needle:?}; last screen:\n{s}");
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
@@ -173,11 +150,7 @@ mod harness {
                 if let Some(st) = self.child.try_wait().unwrap() {
                     break st.exit_code() as i32;
                 }
-                assert!(
-                    Instant::now() < end,
-                    "fms did not exit; last screen:\n{}",
-                    self.screen()
-                );
+                assert!(Instant::now() < end, "fms did not exit; last screen:\n{}", self.screen());
                 std::thread::sleep(Duration::from_millis(20));
             };
             // The reader ends at EOF once the child (and its slave fds) are gone; bound the wait anyway.
@@ -202,9 +175,7 @@ fn starts_with_recent_sessions_newest_first() {
     let f = Fms::start(&env);
     f.wait_for("PlayPort reconnect debugging", T);
     let s = f.wait_for("Deploy the gamma build", T);
-    assert!(
-        s.find("Deploy the gamma build").unwrap() < s.find("PlayPort reconnect debugging").unwrap()
-    );
+    assert!(s.find("Deploy the gamma build").unwrap() < s.find("PlayPort reconnect debugging").unwrap());
     f.wait_for("keyword-only: offline", T);
 }
 
@@ -254,10 +225,7 @@ fn enter_resumes_in_session_folder() {
     let called = std::fs::read_to_string(env.path("claude-called")).unwrap();
     // canonicalize: the temp dir may sit behind a symlink and `pwd` reports the physical path
     let work = env.path("work/proj").canonicalize().unwrap();
-    assert_eq!(
-        called.lines().collect::<Vec<_>>(),
-        vec![work.to_str().unwrap(), "--resume", "aaaa"]
-    );
+    assert_eq!(called.lines().collect::<Vec<_>>(), vec![work.to_str().unwrap(), "--resume", "aaaa"]);
 }
 
 #[test]
@@ -269,13 +237,7 @@ fn enter_right_after_typing_resumes_the_match() {
     let (code, _, _) = f.wait_exit(T);
     assert_eq!(code, 0);
     let called = std::fs::read_to_string(env.path("claude-called")).unwrap();
-    assert!(
-        called
-            .lines()
-            .collect::<Vec<_>>()
-            .ends_with(&["--resume", "aaaa"]),
-        "{called}"
-    );
+    assert!(called.lines().collect::<Vec<_>>().ends_with(&["--resume", "aaaa"]), "{called}");
 }
 
 #[test]
@@ -357,10 +319,7 @@ fn meaning_search_crosses_languages() {
         {
             break;
         }
-        assert!(
-            Instant::now() < end,
-            "model never became ready; last screen:\n{s}"
-        );
+        assert!(Instant::now() < end, "model never became ready; last screen:\n{s}");
         std::thread::sleep(Duration::from_millis(200));
     }
     f.send("conexão perdida com o carro");
@@ -368,16 +327,11 @@ fn meaning_search_crosses_languages() {
     let end = Instant::now() + Duration::from_secs(30);
     loop {
         let s = f.screen();
-        let first = s
-            .lines()
-            .find(|l| l.contains("PlayPort") || l.contains("Deploy the gamma"));
+        let first = s.lines().find(|l| l.contains("PlayPort") || l.contains("Deploy the gamma"));
         if first.is_some_and(|l| l.contains("PlayPort")) {
             break;
         }
-        assert!(
-            Instant::now() < end,
-            "PlayPort never listed first; last screen:\n{s}"
-        );
+        assert!(Instant::now() < end, "PlayPort never listed first; last screen:\n{s}");
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -396,12 +350,7 @@ fn new_query_selects_best_hit_not_previous_row() {
     let filler = "lorem ipsum dolor sit amet ".repeat(8);
     let weak = format!("{filler}zapword {filler}");
     env.add_session("cccc", "Newest weak match", "2026-12-05", &[&weak]);
-    env.add_session(
-        "dddd",
-        "Older strong match",
-        "2026-11-15",
-        &["zapword", "zapword again"],
-    );
+    env.add_session("dddd", "Older strong match", "2026-11-15", &["zapword", "zapword again"]);
     let mut f = Fms::start(&env);
     f.wait_for("Older strong match", T);
     f.wait_for("Newest weak match", T);
@@ -410,34 +359,19 @@ fn new_query_selects_best_hit_not_previous_row() {
     assert!(s.find("Newest weak match").unwrap() < s.find("PlayPort reconnect debugging").unwrap());
     f.send("zapword");
     let s = f.wait_for("2 hits", T);
-    assert!(
-        s.find("Older strong match").unwrap() < s.find("Newest weak match").unwrap(),
-        "{s}"
-    );
+    assert!(s.find("Older strong match").unwrap() < s.find("Newest weak match").unwrap(), "{s}");
     f.send("\r");
     let (code, _, _) = f.wait_exit(T);
     assert_eq!(code, 0);
     let called = std::fs::read_to_string(env.path("claude-called")).unwrap();
-    assert!(
-        called
-            .lines()
-            .collect::<Vec<_>>()
-            .ends_with(&["--resume", "dddd"]),
-        "{called}"
-    );
+    assert!(called.lines().collect::<Vec<_>>().ends_with(&["--resume", "dddd"]), "{called}");
 }
 
 #[test]
 fn tab_scrolls_through_the_whole_session() {
     let env = env_with_fixtures();
     let texts: Vec<String> = (0..40)
-        .map(|i| {
-            if i == 2 {
-                "needleword here".into()
-            } else {
-                format!("line m{i}x")
-            }
-        })
+        .map(|i| if i == 2 { "needleword here".into() } else { format!("line m{i}x") })
         .collect();
     let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
     env.add_session("eeee", "Long session", "2026-12-06", &refs);
@@ -452,10 +386,7 @@ fn tab_scrolls_through_the_whole_session() {
         f.send("\x1b[B");
     }
     let s = f.wait_for("m30x", T);
-    assert!(
-        !s.contains("needleword here"),
-        "scrolled past the hit:\n{s}"
-    );
+    assert!(!s.contains("needleword here"), "scrolled past the hit:\n{s}");
 }
 
 #[test]
