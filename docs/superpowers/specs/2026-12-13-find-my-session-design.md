@@ -1,6 +1,6 @@
 # find-my-session — design
 
-Date: 2026-12-13 · Status: draft, awaiting approval
+Date: 2026-12-13 · Status: approved
 
 ## Intent
 
@@ -29,8 +29,8 @@ conversation in the right folder.
 - Searching tool output, file contents, thinking blocks.
 - Spelling correction (meaning search covers most typos; add later if missed).
 - Subagent transcripts (`<session>/subagents/*.jsonl`) as separate results:
-  they can't be resumed on their own. *(Our call; their text could later be
-  folded into the parent session's hits.)*
+  not indexed at all for now (user decision; may later be folded into the
+  parent session's hits).
 
 ## Anti-goals
 
@@ -97,8 +97,8 @@ Schema:
   split into passages if recall suffers)*
 
 **Embedding model:** via `fastembed` (ONNX Runtime, CPU). Default
-`multilingual-e5-small` (384-dim, ~120 MB) because some work may be in
-Portuguese. *(Our call; `bge-small-en-v1.5` if everything is English.)*
+`multilingual-e5-small` (384-dim, ~120 MB): some sessions are in pt-BR
+(user-confirmed).
 Downloaded once into the cache dir; if unavailable, search runs keyword-only
 and the UI says so.
 
