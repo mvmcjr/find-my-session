@@ -89,10 +89,11 @@ tests/fixtures/projects/-home-u-other/bbbb.jsonl
 {"type":"assistant","timestamp":"2026-12-01T09:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"Done, gamma is live."}]}}
 ```
 
-- [ ] **Step 2: Write failing tests** in `src/parse.rs`:
+- [ ] **Step 2: Write failing tests** in `src/parse.rs`. Put `fx` in `#[cfg(test)] pub mod testutil` in `src/lib.rs` (shared by later tasks):
 
 ```rust
-fn fx(p: &str) -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/projects").join(p) }
+// src/lib.rs testutil
+pub fn fx(p: &str) -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/projects").join(p) }
 
 #[test] fn keeps_only_human_and_assistant_text() {
     let s = parse_session(&fx("-home-u-proj/aaaa.jsonl")).unwrap();
@@ -196,7 +197,7 @@ fn fx(p: &str) -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST
     assert_eq!(v, 1);
 }
 ```
-(Move the `fx` helper to a `#[cfg(test)] pub mod testutil` in `lib.rs` and use it from every test module.)
+(Task 1 already put the `fx` helper in `#[cfg(test)] pub mod testutil` in `lib.rs`; use it.)
 
 - [ ] **Step 2:** `cargo test db` → fails to compile.
 - [ ] **Step 3:** Implement `Db` per the interface. On version mismatch, drop all tables listed in the schema (and any others found in `sqlite_master`) and recreate.
@@ -214,11 +215,11 @@ fn fx(p: &str) -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST
 - Produces:
   ```rust
   pub struct Hit { pub session_id: String, pub msg_rowid: i64, pub score: f64, pub hits: usize }
-  pub fn fts_query(q: &str, min_len: usize) -> Option<String>; // each word (split on non-alphanumeric) with len >= min_len -> "\"word\"*", joined by " AND "; None if no words
+  pub fn fts_query(q: &str, min_len: usize, prefix: bool) -> Option<String>; // each word (split on non-alphanumeric) with len >= min_len -> "\"word\"*" (or "\"word\"" when !prefix), joined by " AND "; None if no words
   pub fn rrf(lists: &[Vec<i64>], k: f64) -> Vec<(i64, f64)>;   // score = Σ 1/(k + rank+1), sorted desc
   pub fn search(db: &Db, q: &str, qvec: Option<&[f32]>, limit: usize) -> Result<Vec<Hit>>;
   ```
-  `search`: `fts_words` with `fts_query(q,1)`, `fts_tri` with `fts_query(q,3)` (skip if None), vector list only if `qvec` is Some (Task 4 fills this in; here pass `None`), each `ORDER BY rank LIMIT 200`; `rrf(...,60.0)`; group by session (score = best message's, `msg_rowid` = that message, `hits` = number of fused messages in that session); top `limit`. Empty/whitespace query returns `Ok(vec![])` (the UI shows `recent` instead).
+  `search`: `fts_words` with `fts_query(q,1,true)`, `fts_tri` with `fts_query(q,3,false)` (trigram matches substrings already; skip if None), vector list only if `qvec` is Some (Task 4 fills this in; here pass `None`), each `ORDER BY rank LIMIT 200`; `rrf(...,60.0)`; group by session (score = best message's, `msg_rowid` = that message, `hits` = number of fused messages in that session); top `limit`. Empty/whitespace query returns `Ok(vec![])` (the UI shows `recent` instead).
 
 - [ ] **Step 1: Failing tests** (fixture db built from both fixture files via `replace_session`):
 
@@ -302,7 +303,7 @@ fn fx(p: &str) -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST
   pub type SharedEmbedder = Arc<Mutex<Option<Embedder>>>;
   pub fn sync_files(db: &mut Db, root: &Path, on: &mut dyn FnMut(usize, usize)) -> Result<usize>; // returns number of files (re)indexed
   pub fn embed_pending(db: &mut Db, emb: &SharedEmbedder, on: &mut dyn FnMut(usize, usize)) -> Result<()>;
-  pub fn spawn(db_path: PathBuf, root: PathBuf, model_dir: PathBuf, emb: SharedEmbedder, tx: Sender<Progress>) -> JoinHandle<()>;
+  pub fn spawn(db_path: PathBuf, root: PathBuf, model_dir: PathBuf, offline: bool, emb: SharedEmbedder, tx: Sender<Progress>) -> JoinHandle<()>; // offline: skip the model, send ModelUnavailable("offline")
   ```
   `sync_files`: list `root/*/*.jsonl`; for each whose (size, mtime-secs) differs from `file_states`, `parse_session` + `replace_session` (a parse error skips that file); `remove_file` for stored files no longer on disk. `embed_pending`: loop `pending_embeddings(32)` → lock, `passages`, unlock → `store_embeddings` until empty (lock held per batch only, so UI queries stay responsive). `spawn`: own `Db::open`, `sync_files` (send `Files`), load `Embedder` into the shared slot if empty (on error send `ModelUnavailable(e.to_string())` and skip embedding), `embed_pending` (send `Embeds`), send `Done`.
 
@@ -372,7 +373,7 @@ fn fx(p: &str) -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST
 - `main`: build paths (Global Constraints, including `FMS_PROJECTS`; `FMS_OFFLINE=1` makes `index::spawn` skip the model and send `ModelUnavailable("offline")`), `create_dir_all`, open `Db`, `SharedEmbedder` = `Arc::new(Mutex::new(None))`, `index::spawn`, `tui::run`; on `Some((dir,id))` print nothing and `exec_resume` (if it returns, print the error and exit 1).
 
 Behaviour (from the spec's mockup):
-- Layout: one-line input at top with status at right (`indexing 12/156`, `embedding 300/7000`, `keyword-only: …`, or nothing); results list left 45%; context pane right; key hint line at bottom: `↑↓ select · Enter resume · Tab context · Esc quit`.
+- Layout: one-line input at top with status at right; `keyword-only: …` stays shown for the whole run once received (`indexing 12/156`, `embedding 300/7000`, `keyword-only: …`, or nothing); results list left 45%; context pane right; key hint line at bottom: `↑↓ select · Enter resume · Tab context · Esc quit`.
 - Typing edits the query; after 80 ms without a keystroke, run `search` (embedding the query with `try_lock` on the shared embedder: if busy or None, search with `qvec = None`). Empty query → `recent(50)`.
 - Each row: two lines: title, then `<cwd with ~ for $HOME, else project_dir> · <updated_at date> · <n> hits`. If `resolve_dir` is None, append ` · folder gone`.
 - Context pane: `db.context(hit.msg_rowid, 3)`, prefix `you:`/`claude:`, hit message marked with `▶` and bold, query words highlighted. Tab moves focus to the pane, where ↑↓ scroll it (loading more with a larger radius is fine); Tab again returns.
