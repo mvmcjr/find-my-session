@@ -89,6 +89,10 @@ impl App {
         }
         due
     }
+    /// True if a debounced query was still pending; clears it so the caller can search now.
+    pub fn take_pending(&mut self) -> bool {
+        self.last_input.take().is_some()
+    }
     pub fn set_items(&mut self, items: Vec<Item>) {
         let keep = self.items.get(self.sel).map(|i| i.row.id.clone());
         self.items = items;
@@ -238,6 +242,9 @@ fn event_loop(
                     KeyCode::Esc => return Ok(None),
                     KeyCode::Char('c') if ctrl => return Ok(None),
                     KeyCode::Enter => {
+                        if a.take_pending() {
+                            refresh(db, emb, &mut a); // Enter must act on the typed query, not the stale list
+                        }
                         let r = |row: &SessionRow| {
                             resolve_dir(row.cwd.as_deref(), &row.project_dir, Path::new("/"))
                         };
@@ -501,6 +508,16 @@ mod tests {
         assert_eq!(a.msg.as_deref(), Some("folder no longer exists"));
         let mut e = App::new();
         assert!(matches!(e.enter(&r), Enter::Stay));
+    }
+
+    #[test]
+    fn take_pending_flushes_debounce_once() {
+        let mut a = app2();
+        assert!(!a.take_pending());
+        a.type_char('x', Instant::now());
+        assert!(a.take_pending());
+        assert!(!a.take_pending());
+        assert!(!a.take_due(Instant::now() + DEBOUNCE)); // nothing left to fire
     }
 
     #[test]

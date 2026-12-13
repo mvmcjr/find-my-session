@@ -205,6 +205,18 @@ fn enter_resumes_in_session_folder() {
 }
 
 #[test]
+fn enter_right_after_typing_resumes_the_match() {
+    let env = env_with_fixtures();
+    let mut f = Fms::start(&env);
+    f.wait_for("PlayPort reconnect debugging", T);
+    f.send("keepalive\r"); // one write: Enter lands inside the debounce window
+    let (code, _, _) = f.wait_exit(T);
+    assert_eq!(code, 0);
+    let called = std::fs::read_to_string(env.path("claude-called")).unwrap();
+    assert!(called.lines().collect::<Vec<_>>().ends_with(&["--resume", "aaaa"]), "{called}");
+}
+
+#[test]
 fn folder_gone_does_not_resume() {
     let env = env_with_fixtures();
     let mut f = Fms::start(&env);
