@@ -13,7 +13,7 @@ pub enum Progress {
     Files { done: usize, total: usize },
     Embeds { done: usize, total: usize },
     ModelUnavailable(String),
-    /// another fms holds the index lock; indexing starts once it is released
+    /// another fms holds the index lock; this one only answers queries
     Busy,
     /// the indexer stopped on an error other than the model's
     Error(String),
@@ -163,19 +163,12 @@ fn run(
     if offline {
         let _ = tx.send(Progress::ModelUnavailable("offline".into()));
     }
-    let lock_path = db_path.with_file_name("index.lock");
-    let _lock = match try_lock(&lock_path)? {
-        Some(f) => f,
-        None => {
-            // Another fms is indexing: answer queries meanwhile, index once it is done.
-            let _ = tx.send(Progress::Busy);
-            if !offline {
-                load_model(model_dir, emb, tx);
-            }
-            let f = File::create(&lock_path)?;
-            f.lock()?;
-            f
+    let Some(_lock) = try_lock(&db_path.with_file_name("index.lock"))? else {
+        let _ = tx.send(Progress::Busy); // another fms is indexing: UI-only, but with the model
+        if !offline {
+            load_model(model_dir, emb, tx);
         }
+        return Ok(());
     };
     let mut db = Db::open(db_path)?;
     sync_files(&mut db, root, &mut |done, total| {
@@ -332,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn second_indexer_waits_for_the_lock() {
+    fn second_instance_does_not_index() {
         let t = root();
         let dbf = tempfile::tempdir().unwrap();
         let held = try_lock(&dbf.path().join("index.lock")).unwrap().unwrap();
@@ -340,21 +333,17 @@ mod tests {
         let emb: SharedEmbedder = Arc::new(Mutex::new(None));
         let models = dbf.path().join("models");
         spawn(dbf.path().join("index.db"), t.path().into(), models, true, emb, tx);
-        let (mut busy, mut files) = (false, false);
-        while let Ok(p) = rx.recv_timeout(std::time::Duration::from_millis(300)) {
-            busy |= matches!(p, Progress::Busy);
-            assert!(!matches!(p, Progress::Files { .. } | Progress::Done));
-        }
-        assert!(busy);
-        drop(held);
+        let mut busy = false;
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
-                Progress::Files { .. } => files = true,
+                Progress::Busy => busy = true,
+                Progress::Files { .. } => panic!("indexed while another fms holds the lock"),
                 Progress::Done => break,
                 _ => {}
             }
         }
-        assert!(files);
+        assert!(busy);
+        drop(held);
     }
 
     #[test]

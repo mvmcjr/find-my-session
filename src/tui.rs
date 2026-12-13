@@ -149,10 +149,7 @@ impl App {
         // true when results may have changed (new files indexed, or all work done)
         let rerun = matches!(p, Progress::Files { .. } | Progress::Done);
         match p {
-            Progress::Files { done, total } => {
-                self.busy = false;
-                self.progress = format!("indexing {done}/{total}")
-            }
+            Progress::Files { done, total } => self.progress = format!("indexing {done}/{total}"),
             Progress::Embeds { done, total } => self.progress = format!("embedding {done}/{total}"),
             Progress::ModelUnavailable(r) => self.kw_only = Some(r),
             Progress::Busy => self.busy = true,
@@ -749,10 +746,11 @@ mod tests {
         assert!(a.on_progress(Progress::Done));
         assert_eq!(a.progress, "");
         assert_eq!(a.kw_only.as_deref(), Some("offline"));
-        a.on_progress(Progress::Busy);
-        assert_eq!(a.status(), "index busy (another fms)");
-        a.on_progress(Progress::Files { done: 1, total: 2 });
-        assert_eq!(a.status(), "keyword-only: offline");
+        let mut b = App::new();
+        b.kw_only = a.kw_only.clone();
+        b.on_progress(Progress::Busy);
+        b.on_progress(Progress::Done);
+        assert_eq!(b.status(), "index busy (another fms)"); // until this fms exits
         a.on_progress(Progress::LoadingModel);
         assert_eq!(a.progress, "loading model…");
         a.on_progress(Progress::Error("no such dir".into()));

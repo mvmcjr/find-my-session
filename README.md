@@ -26,8 +26,8 @@ Everything lives in `$XDG_CACHE_HOME/find-my-session` (usually
 - `index.db` is the search index. Delete it to rebuild from scratch.
 - `models/` holds the embedding model.
 
-Only one `fms` updates the index at a time. A second `fms` still searches, and
-shows `index busy (another fms)` until the first one has finished indexing.
+Only one `fms` updates the index at a time. A second `fms` started meanwhile
+still searches but doesn't index; its status says `index busy (another fms)`.
 
 ## Keys
 
