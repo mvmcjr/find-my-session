@@ -1,0 +1,2 @@
+{"type":"user","timestamp":"2026-12-01T09:00:00Z","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>MEMORY zebracorn always use pnpm</system-reminder>"},{"type":"text","text":"Deploy the gamma build"}]}}
+{"type":"assistant","timestamp":"2026-12-01T09:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"Done, gamma is live."}]}}

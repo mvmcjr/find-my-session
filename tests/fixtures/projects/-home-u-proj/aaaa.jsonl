@@ -1,0 +1,10 @@
+{"type":"user","cwd":"/home/u/proj","timestamp":"2026-11-01T10:00:00Z","message":{"role":"user","content":"<system-reminder>MEMORY zebracorn always use pnpm</system-reminder>How do I fix the PlayPort reconnect?"}}
+{"type":"assistant","timestamp":"2026-11-01T10:00:01Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"secretthought"},{"type":"text","text":"The keepalive is not sent."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls toolonlyword"}}]}}
+{"type":"user","timestamp":"2026-11-01T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"toolonlyword"}]}}
+{"type":"user","isMeta":true,"timestamp":"2026-11-01T10:00:03Z","message":{"role":"user","content":"metaword"}}
+{"type":"user","timestamp":"2026-11-01T10:00:04Z","message":{"role":"user","content":"<command-name>/clear</command-name><command-message>clear</command-message><command-args></command-args>"}}
+{"type":"ai-title","aiTitle":"PlayPort reconnect debugging","sessionId":"aaaa"}
+{"type":"some-future-type","x":1}
+{"type":"user","timestamp":"2026-11-01T10:00:05Z","message":{"role":"user","content":"conexão caiu de novo"}}
+{"type":"user","isCompactSummary":true,"timestamp":"2026-11-01T10:00:06Z","message":{"role":"user","content":"compactword"}}
+{"type":"user","message":{"rol
