@@ -35,6 +35,8 @@ pub struct App {
     pub last_input: Option<Instant>,
     pub progress: String,
     pub kw_only: Option<String>,
+    /// another fms holds the index lock
+    pub busy: bool,
     pub msg: Option<String>,
     /// resolve_dir results per session id: it can stat dead network mounts (~0.7 s each)
     dirs: HashMap<String, Option<PathBuf>>,
@@ -65,6 +67,7 @@ impl App {
             last_input: None,
             progress: String::new(),
             kw_only: None,
+            busy: false,
             msg: None,
             dirs: HashMap::new(),
             ctx_bounds: Cell::new((0, 0)),
@@ -137,12 +140,23 @@ impl App {
         // true when results may have changed (new files indexed, or all work done)
         let rerun = matches!(p, Progress::Files { .. } | Progress::Done);
         match p {
-            Progress::Files { done, total } => self.progress = format!("indexing {done}/{total}"),
+            Progress::Files { done, total } => {
+                self.busy = false;
+                self.progress = format!("indexing {done}/{total}")
+            }
             Progress::Embeds { done, total } => self.progress = format!("embedding {done}/{total}"),
             Progress::ModelUnavailable(r) => self.kw_only = Some(r),
+            Progress::Busy => self.busy = true,
             Progress::Done => self.progress.clear(),
         }
         rerun
+    }
+    fn status(&self) -> String {
+        self.msg
+            .clone()
+            .or_else(|| self.busy.then(|| "index busy (another fms)".into()))
+            .or_else(|| self.kw_only.as_ref().map(|r| format!("keyword-only: {r}")))
+            .unwrap_or_else(|| self.progress.clone())
     }
 }
 
@@ -312,11 +326,7 @@ fn draw(f: &mut Frame, a: &App) {
         Constraint::Length(1),
     ])
     .areas(f.area());
-    let status = a
-        .msg
-        .clone()
-        .or_else(|| a.kw_only.as_ref().map(|r| format!("keyword-only: {r}")))
-        .unwrap_or_else(|| a.progress.clone());
+    let status = a.status();
     let [q, st] = Layout::horizontal([
         Constraint::Min(1),
         Constraint::Length(status.chars().count() as u16 + 1),
@@ -591,6 +601,10 @@ mod tests {
         assert!(a.on_progress(Progress::Done));
         assert_eq!(a.progress, "");
         assert_eq!(a.kw_only.as_deref(), Some("offline"));
+        a.on_progress(Progress::Busy);
+        assert_eq!(a.status(), "index busy (another fms)");
+        a.on_progress(Progress::Files { done: 1, total: 2 });
+        assert_eq!(a.status(), "keyword-only: offline");
     }
 
     #[test]

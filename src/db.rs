@@ -212,16 +212,26 @@ impl Db {
         )? as usize)
     }
 
-    pub fn store_embeddings(&mut self, rows: &[(i64, Vec<f32>)]) -> Result<()> {
+    /// Stores `(rowid, text it was embedded from, vector)`; skips rows that since vanished,
+    /// changed text, or already have a vector (another connection may have rewritten them).
+    pub fn store_embeddings(&mut self, rows: &[(i64, String, Vec<f32>)]) -> Result<()> {
         let tx = self.conn.transaction()?;
-        for (rowid, v) in rows {
+        for (rowid, text, v) in rows {
             let blob: Vec<u8> = v.iter().flat_map(|f| f.to_le_bytes()).collect();
             tx.execute(
-                "INSERT INTO vec(rowid, embedding) VALUES (?1, ?2)",
-                params![rowid, blob],
+                "INSERT INTO vec(rowid, embedding) SELECT ?1, ?2
+                 WHERE EXISTS (SELECT 1 FROM messages WHERE rowid = ?1 AND text = ?3)
+                   AND NOT EXISTS (SELECT 1 FROM vec WHERE rowid = ?1)",
+                params![rowid, blob, text],
             )?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn drop_orphan_vectors(&self) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM vec WHERE rowid NOT IN (SELECT rowid FROM messages)", [])?;
         Ok(())
     }
 }
@@ -260,7 +270,8 @@ mod tests {
         let mut db = Db::open_in_memory().unwrap();
         load(&mut db, "-home-u-proj/aaaa.jsonl", "a.jsonl");
         let p = db.pending_embeddings(1).unwrap();
-        db.store_embeddings(&[(p[0].0, vec![0.0; 384])]).unwrap();
+        db.store_embeddings(&[(p[0].0, p[0].1.clone(), vec![0.0; 384])])
+            .unwrap();
         assert_eq!(count(&db, "select count(*) from vec"), 1);
         db.remove_file("a.jsonl").unwrap();
         assert_eq!(count(&db, "select count(*) from messages"), 0);
@@ -302,9 +313,34 @@ mod tests {
         let p = db.pending_embeddings(10).unwrap();
         assert_eq!(p.len(), 3);
         assert_eq!(db.pending_count().unwrap(), 3);
-        db.store_embeddings(&[(p[0].0, vec![0.0; 384])]).unwrap();
+        db.store_embeddings(&[(p[0].0, p[0].1.clone(), vec![0.0; 384])])
+            .unwrap();
         assert_eq!(db.pending_embeddings(10).unwrap().len(), 2);
         assert_eq!(db.pending_count().unwrap(), 2);
+    }
+
+    #[test]
+    fn late_store_from_other_connection_leaves_no_orphans() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("i.db");
+        let (mut a, mut b) = (Db::open(&p).unwrap(), Db::open(&p).unwrap());
+        let mut s = load(&mut a, "-home-u-proj/aaaa.jsonl", "a.jsonl");
+        load(&mut a, "-home-u-other/bbbb.jsonl", "b.jsonl");
+        let pending = a.pending_embeddings(100).unwrap();
+        assert_eq!(pending.len(), 5);
+        // B re-indexes aaaa: its rows go away, new ones get new rowids
+        s.msgs[1].text = "changed".into();
+        b.replace_session("a.jsonl", 2, 2, &s).unwrap();
+        let rows: Vec<_> = pending
+            .iter()
+            .map(|(r, t)| (*r, t.clone(), vec![0.5; 384]))
+            .collect();
+        a.store_embeddings(&rows).unwrap();
+        a.store_embeddings(&rows).unwrap(); // a second late store is no UNIQUE error
+        let orphans = "select count(*) from vec where rowid not in (select rowid from messages)";
+        assert_eq!(count(&a, orphans), 0);
+        assert_eq!(count(&a, "select count(*) from vec"), 2);
+        assert!(crate::search::search(&a, "keepalive", Some(&[0.5; 384]), 50).is_ok());
     }
 
     #[test]

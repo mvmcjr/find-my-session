@@ -1,5 +1,6 @@
 use crate::db::Db;
 use anyhow::Result;
+use rusqlite::OptionalExtension;
 use std::collections::HashMap;
 
 pub struct Hit {
@@ -64,7 +65,10 @@ pub fn search(db: &Db, q: &str, qvec: Option<&[f32]>, limit: usize) -> Result<Ve
     let mut order: Vec<Hit> = Vec::new();
     let mut idx: HashMap<String, usize> = HashMap::new();
     for (rowid, score) in rrf(&lists, 60.0) {
-        let sid: String = sess.query_row([rowid], |r| r.get(0))?;
+        // a vec row can outlive its message if another fms rewrote the session meanwhile
+        let Some(sid) = sess.query_row([rowid], |r| r.get::<_, String>(0)).optional()? else {
+            continue;
+        };
         match idx.get(&sid) {
             Some(&i) => order[i].hits += 1,
             None => {
@@ -172,11 +176,29 @@ mod tests {
         };
         let rows: Vec<_> = all
             .iter()
-            .map(|&r| (r, unit(usize::from(r != hit))))
+            .map(|&r| {
+                let text: String = d
+                    .conn
+                    .query_row("SELECT text FROM messages WHERE rowid = ?1", [r], |x| x.get(0))
+                    .unwrap();
+                (r, text, unit(usize::from(r != hit)))
+            })
             .collect();
         d.store_embeddings(&rows).unwrap();
         let h = search(&d, "zzzznomatch", Some(&unit(0)), 50).unwrap();
         assert_eq!(h[0].session_id, "bbbb");
+    }
+    #[test]
+    fn orphan_vector_rows_are_skipped() {
+        let d = db();
+        d.conn
+            .execute(
+                "INSERT INTO vec(rowid, embedding) VALUES (9999, ?1)",
+                [vec![0u8; 384 * 4]],
+            )
+            .unwrap();
+        let h = search(&d, "keepalive", Some(&[0.1f32; 384]), 50).unwrap();
+        assert_eq!(h[0].session_id, "aaaa");
     }
     #[test]
     fn rrf_rewards_agreement() {

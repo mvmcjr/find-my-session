@@ -2,6 +2,7 @@ use crate::db::Db;
 use crate::embed::Embedder;
 use crate::parse::parse_session;
 use anyhow::Result;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -12,10 +13,22 @@ pub enum Progress {
     Files { done: usize, total: usize },
     Embeds { done: usize, total: usize },
     ModelUnavailable(String),
+    /// another fms holds the index lock; indexing starts once it is released
+    Busy,
     Done,
 }
 
 pub type SharedEmbedder = Arc<Mutex<Option<Embedder>>>;
+
+/// Exclusive lock on `path`; `Ok(None)` while another fms (or handle) holds it.
+pub fn try_lock(path: &Path) -> Result<Option<File>> {
+    let f = File::create(path)?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
+}
 
 /// `root/*/*.jsonl` only; deeper files (subagents) are never listed.
 fn list_files(root: &Path) -> Result<Vec<PathBuf>> {
@@ -37,6 +50,7 @@ fn list_files(root: &Path) -> Result<Vec<PathBuf>> {
 
 pub fn sync_files(db: &mut Db, root: &Path, on: &mut dyn FnMut(usize, usize)) -> Result<usize> {
     let files = list_files(root)?;
+    db.drop_orphan_vectors()?; // left by a late writer, e.g. an older fms without the index lock
     let mut known = db.file_states()?;
     let total = files.len();
     let mut changed = 0;
@@ -85,7 +99,11 @@ pub fn embed_pending(
             Some(e) => e.passages(&texts)?,
             None => return Ok(()),
         };
-        let rows: Vec<_> = batch.iter().map(|(r, _)| *r).zip(vecs).collect();
+        let rows: Vec<_> = batch
+            .into_iter()
+            .zip(vecs)
+            .map(|((r, t), v)| (r, t, v))
+            .collect();
         db.store_embeddings(&rows)?;
         done += rows.len();
         on(done, total);
@@ -106,6 +124,18 @@ pub fn spawn(
     })
 }
 
+fn load_model(model_dir: &Path, emb: &SharedEmbedder, tx: &Sender<Progress>) {
+    if emb.lock().unwrap().is_some() {
+        return;
+    }
+    match Embedder::load(model_dir) {
+        Ok(e) => *emb.lock().unwrap() = Some(e),
+        Err(e) => {
+            let _ = tx.send(Progress::ModelUnavailable(e.to_string()));
+        }
+    }
+}
+
 fn run(
     db_path: &Path,
     root: &Path,
@@ -117,6 +147,20 @@ fn run(
     if offline {
         let _ = tx.send(Progress::ModelUnavailable("offline".into()));
     }
+    let lock_path = db_path.with_file_name("index.lock");
+    let _lock = match try_lock(&lock_path)? {
+        Some(f) => f,
+        None => {
+            // Another fms is indexing: answer queries meanwhile, index once it is done.
+            let _ = tx.send(Progress::Busy);
+            if !offline {
+                load_model(model_dir, emb, tx);
+            }
+            let f = File::create(&lock_path)?;
+            f.lock()?;
+            f
+        }
+    };
     let mut db = Db::open(db_path)?;
     sync_files(&mut db, root, &mut |done, total| {
         let _ = tx.send(Progress::Files { done, total });
@@ -124,15 +168,7 @@ fn run(
     if offline {
         return Ok(());
     }
-    if emb.lock().unwrap().is_none() {
-        match Embedder::load(model_dir) {
-            Ok(e) => *emb.lock().unwrap() = Some(e),
-            Err(e) => {
-                let _ = tx.send(Progress::ModelUnavailable(e.to_string()));
-                return Ok(());
-            }
-        }
-    }
+    load_model(model_dir, emb, tx);
     // rows stay pending after an error; the next run retries them
     if let Err(e) = embed_pending(&mut db, emb, &mut |done, total| {
         let _ = tx.send(Progress::Embeds { done, total });
@@ -247,6 +283,62 @@ mod tests {
         }
         assert!(offline);
         assert!(!ids(&Db::open(&dbp).unwrap(), "keepalive").is_empty());
+    }
+
+    #[test]
+    fn sync_drops_orphan_vectors() {
+        let t = root();
+        let mut db = Db::open_in_memory().unwrap();
+        sync_files(&mut db, t.path(), &mut |_, _| {}).unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO vec(rowid, embedding) VALUES (9999, ?1)",
+                [vec![0u8; 384 * 4]],
+            )
+            .unwrap();
+        sync_files(&mut db, t.path(), &mut |_, _| {}).unwrap();
+        let n: i64 = db
+            .conn
+            .query_row("SELECT count(*) FROM vec", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn index_lock_is_exclusive() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("index.lock");
+        let first = try_lock(&p).unwrap();
+        assert!(first.is_some());
+        assert!(try_lock(&p).unwrap().is_none());
+        drop(first);
+        assert!(try_lock(&p).unwrap().is_some());
+    }
+
+    #[test]
+    fn second_indexer_waits_for_the_lock() {
+        let t = root();
+        let dbf = tempfile::tempdir().unwrap();
+        let held = try_lock(&dbf.path().join("index.lock")).unwrap().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let emb: SharedEmbedder = Arc::new(Mutex::new(None));
+        let models = dbf.path().join("models");
+        spawn(dbf.path().join("index.db"), t.path().into(), models, true, emb, tx);
+        let (mut busy, mut files) = (false, false);
+        while let Ok(p) = rx.recv_timeout(std::time::Duration::from_millis(300)) {
+            busy |= matches!(p, Progress::Busy);
+            assert!(!matches!(p, Progress::Files { .. } | Progress::Done));
+        }
+        assert!(busy);
+        drop(held);
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
+                Progress::Files { .. } => files = true,
+                Progress::Done => break,
+                _ => {}
+            }
+        }
+        assert!(files);
     }
 
     #[test]
