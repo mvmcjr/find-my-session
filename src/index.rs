@@ -10,8 +10,14 @@ use std::thread::JoinHandle;
 use std::time::UNIX_EPOCH;
 
 pub enum Progress {
-    Files { done: usize, total: usize },
-    Embeds { done: usize, total: usize },
+    Files {
+        done: usize,
+        total: usize,
+    },
+    Embeds {
+        done: usize,
+        total: usize,
+    },
     ModelUnavailable(String),
     /// another fms holds the index lock; this one only answers queries
     Busy,
@@ -332,7 +338,14 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let emb: SharedEmbedder = Arc::new(Mutex::new(None));
         let models = dbf.path().join("models");
-        spawn(dbf.path().join("index.db"), t.path().into(), models, true, emb, tx);
+        spawn(
+            dbf.path().join("index.db"),
+            t.path().into(),
+            models,
+            true,
+            emb,
+            tx,
+        );
         let mut busy = false;
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
@@ -352,7 +365,14 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let emb: SharedEmbedder = Arc::new(Mutex::new(None));
         let root = dbf.path().join("nope");
-        spawn(dbf.path().join("index.db"), root, dbf.path().join("models"), true, emb, tx);
+        spawn(
+            dbf.path().join("index.db"),
+            root,
+            dbf.path().join("models"),
+            true,
+            emb,
+            tx,
+        );
         let mut err = None;
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
@@ -369,7 +389,9 @@ mod tests {
         let db_err = anyhow::Error::from(rusqlite::Error::InvalidQuery);
         assert!(matches!(embed_failure(db_err), Progress::Error(_)));
         let model_err = anyhow::anyhow!("onnx failed");
-        assert!(matches!(embed_failure(model_err), Progress::ModelUnavailable(r) if r == "onnx failed"));
+        assert!(
+            matches!(embed_failure(model_err), Progress::ModelUnavailable(r) if r == "onnx failed")
+        );
     }
 
     #[test]
