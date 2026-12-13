@@ -31,8 +31,32 @@ jobs:
           mkdir "$name"
           cp target/${{ matrix.target }}/release/fms${{ matrix.ext }} README.md "$name"/
           if [ "${{ runner.os }}" = Windows ]; then 7z a "$name.zip" "$name"; else tar czf "$name.tar.gz" "$name"; fi
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          files: |
+          name: ${{ matrix.target }}
+          path: |
             fms-*.tar.gz
             fms-*.zip
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: changelog
+        run: |
+          prev=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          range=${prev:+$prev..}$GITHUB_REF_NAME
+          { echo "## Changes${prev:+ since $prev}"; echo; git log --no-merges --pretty='- %s (%h)' "$range"; } > notes.md
+          cat notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: false
+          body_path: notes.md
+          files: dist/*
