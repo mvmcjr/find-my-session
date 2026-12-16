@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -47,7 +48,7 @@ pub struct App {
 }
 
 pub enum Enter {
-    Resume(PathBuf, String),
+    Resume(PathBuf, String, String),
     Stay,
 }
 
@@ -137,7 +138,7 @@ impl App {
         match self.items.get(self.sel) {
             Some(Item {
                 dir: Some(d), row, ..
-            }) => Enter::Resume(d.clone(), row.id.clone()),
+            }) => Enter::Resume(d.clone(), row.id.clone(), row.title.clone()),
             Some(_) => {
                 self.msg = Some("folder no longer exists".into());
                 Enter::Stay
@@ -176,6 +177,21 @@ impl App {
             .or_else(|| self.kw_only.as_ref().map(|r| format!("keyword-only: {r}")))
             .unwrap_or_else(|| self.progress.clone())
     }
+}
+
+/// OSC 2 escape that sets the terminal tab title; strips control chars (ESC, BEL, newlines, …)
+/// so a title can't break out of the escape, and caps at 64 chars. An empty title restores
+/// the terminal's default.
+fn osc_title(t: &str) -> String {
+    let t: String = t.chars().filter(|c| !c.is_control()).take(64).collect();
+    format!("\x1b]2;{t}\x07")
+}
+
+/// Best effort: if stdout is gone there is nothing to do about it.
+fn set_title(t: &str) {
+    let mut out = std::io::stdout();
+    let _ = write!(out, "{}", osc_title(t));
+    let _ = out.flush();
 }
 
 fn query_items(
@@ -262,17 +278,23 @@ fn load_ctx(db: &Db, a: &mut App) {
         .unwrap_or_default();
 }
 
-/// Runs the UI; `Some((folder, session id))` means resume that session.
+/// Runs the UI; `Some((folder, session id, title))` means resume that session.
 /// Quitting with Esc/Ctrl-C prints the selected session's resume command to stdout.
 pub fn run(
     db: Db,
     emb: SharedEmbedder,
     rx: Receiver<Progress>,
-) -> Result<Option<(PathBuf, String)>> {
+) -> Result<Option<(PathBuf, String, String)>> {
     let mut term = ratatui::init();
     let mut quit = None;
     let r = event_loop(&mut term, &db, &emb, &rx, &mut quit);
     ratatui::restore();
+    // some terminals restore the saved title when the alt screen exits, so set it again:
+    // the resumed session's name carries into claude, Esc gives the shell its default back
+    match &r {
+        Ok(Some((_, _, t))) => set_title(t),
+        _ => set_title(""),
+    }
     if let Some(cmd) = quit {
         println!("{cmd}"); // copyable resume command (Esc/Ctrl-C)
     }
@@ -286,12 +308,23 @@ fn event_loop(
     rx: &Receiver<Progress>,
     // on Esc/Ctrl-C: the resume command to print after the terminal is restored
     quit_cmd: &mut Option<String>,
-) -> Result<Option<(PathBuf, String)>> {
+) -> Result<Option<(PathBuf, String, String)>> {
     let mut a = App::new();
     term.draw(|f| draw(f, &a))?; // first paint before any slow work
     refresh(db, emb, &mut a, false);
+    let mut title = String::new();
     loop {
         term.draw(|f| draw(f, &a))?;
+        // the tab title follows the selection (search, Up/Down, first refresh)
+        let cur = a
+            .items
+            .get(a.sel)
+            .map_or("", |i| i.row.title.as_str())
+            .to_owned();
+        if cur != title {
+            title = cur;
+            set_title(&title);
+        }
         let wait = a.last_input.map_or(Duration::from_millis(100), |t| {
             DEBOUNCE.saturating_sub(t.elapsed())
         });
@@ -316,8 +349,8 @@ fn event_loop(
                         let r = |row: &SessionRow| {
                             resolve_dir(row.cwd.as_deref(), &row.project_dir, Path::new("/"))
                         };
-                        if let Enter::Resume(d, id) = a.enter(&r) {
-                            return Ok(Some((d, id)));
+                        if let Enter::Resume(d, id, t) = a.enter(&r) {
+                            return Ok(Some((d, id, t)));
                         }
                     }
                     KeyCode::Tab => toggle_focus(db, &mut a),
@@ -544,6 +577,24 @@ mod tests {
     }
 
     #[test]
+    fn osc_title_is_the_osc2_escape() {
+        assert_eq!(osc_title("Alpha title"), "\x1b]2;Alpha title\x07");
+    }
+
+    #[test]
+    fn osc_title_strips_control_chars_and_caps_length() {
+        // ESC/BEL/CR/LF/TAB/DEL must not reach the escape sequence
+        assert_eq!(
+            osc_title("a\u{1b}b\u{7}c\r\n\td\u{7f}e"),
+            "\x1b]2;abcde\x07"
+        );
+        assert_eq!(
+            osc_title(&"x".repeat(100)),
+            format!("\x1b]2;{}\x07", "x".repeat(64))
+        );
+    }
+
+    #[test]
     fn new_query_selects_top_hit_on_both_paths() {
         let db = fixture_db();
         let emb: SharedEmbedder = Default::default();
@@ -688,7 +739,10 @@ mod tests {
     fn enter_resumes_or_reports_folder_gone() {
         let mut a = app2();
         let r = |row: &SessionRow| (row.id == "a").then(|| PathBuf::from("/tmp"));
-        assert!(matches!(a.enter(&r), Enter::Resume(d, id) if d == Path::new("/tmp") && id == "a"));
+        assert!(matches!(
+            a.enter(&r),
+            Enter::Resume(d, id, t) if d == Path::new("/tmp") && id == "a" && t == "Alpha title"
+        ));
         a.move_sel(1);
         assert!(matches!(a.enter(&r), Enter::Stay));
         assert_eq!(a.msg.as_deref(), Some("folder no longer exists"));

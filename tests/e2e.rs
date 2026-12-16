@@ -14,6 +14,8 @@ mod harness {
         pub offline: bool,
         /// false: PATH is only the env's bin dir (never the host's, which may hold the real `claude`)
         pub host_path: bool,
+        /// every byte fms wrote to the pty; the screen drops escape sequences, this keeps them
+        pub raw: Arc<Mutex<Vec<u8>>>,
     }
 
     impl Env {
@@ -38,6 +40,26 @@ mod harness {
                 ));
             }
             std::fs::write(dir.join(format!("{id}.jsonl")), out).unwrap();
+        }
+
+        /// All pty output as text, for grepping escape sequences (titles, …).
+        pub fn raw(&self) -> String {
+            String::from_utf8_lossy(&self.raw.lock().unwrap()).into_owned()
+        }
+
+        pub fn wait_raw(&self, needle: &str, timeout: Duration) {
+            let end = Instant::now() + timeout;
+            loop {
+                if self.raw().contains(needle) {
+                    return;
+                }
+                assert!(
+                    Instant::now() < end,
+                    "timed out waiting for raw {needle:?}; {} bytes so far",
+                    self.raw().len()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     }
 
@@ -79,6 +101,7 @@ mod harness {
             root,
             offline: true,
             host_path: true,
+            raw: Default::default(),
         }
     }
 
@@ -131,12 +154,14 @@ mod harness {
                 0,
             )));
             let p = parser.clone();
+            let raw = env.raw.clone();
             let reader = std::thread::spawn(move || {
                 let mut buf = [0u8; 4096];
                 while let Ok(n) = rd.read(&mut buf) {
                     if n == 0 {
                         break;
                     }
+                    raw.lock().unwrap().extend_from_slice(&buf[..n]);
                     p.lock().unwrap().process(&buf[..n]);
                 }
             });
@@ -258,6 +283,18 @@ fn enter_resumes_in_session_folder() {
     let (code, _, alt) = f.wait_exit(T);
     assert_eq!(code, 0);
     assert!(!alt);
+    // the title is re-set after leaving the alt screen so claude keeps the session name
+    let raw = env.raw();
+    let restore = raw
+        .rfind("\x1b[?1049l")
+        .expect("no alt-screen exit in pty output");
+    let title = raw
+        .rfind("\x1b]2;PlayPort reconnect debugging\x07")
+        .expect("no OSC 2 title for the resumed session");
+    assert!(
+        restore < title,
+        "title OSC must come after the alt-screen exit"
+    );
     let called = std::fs::read_to_string(env.path("claude-called")).unwrap();
     // canonicalize: the temp dir may sit behind a symlink and `pwd` reports the physical path
     let work = env.path("work/proj").canonicalize().unwrap();
@@ -329,6 +366,22 @@ fn esc_with_no_match_prints_nothing() {
     let (code, screen, _) = f.wait_exit(T);
     assert_eq!(code, 0);
     assert!(!screen.contains("claude --resume"), "{screen}");
+}
+
+#[test]
+fn selection_and_quit_set_the_terminal_title() {
+    let env = env_with_fixtures();
+    let mut f = Fms::start(&env);
+    f.wait_for("PlayPort reconnect debugging", T);
+    // row 0 (the newest session) is selected, so its title is set
+    env.wait_raw("\x1b]2;Deploy the gamma build\x07", T);
+    f.send("\x1b[B"); // Down: the tab title follows the selection
+    env.wait_raw("\x1b]2;PlayPort reconnect debugging\x07", T);
+    f.send("\x1b"); // Esc: an empty OSC gives the shell its default title back
+    env.wait_raw("\x1b]2;\x07", T);
+    let (code, _, alt) = f.wait_exit(T);
+    assert_eq!(code, 0);
+    assert!(!alt);
 }
 
 #[test]
