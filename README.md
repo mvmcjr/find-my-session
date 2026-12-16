@@ -8,6 +8,14 @@ and Enter runs `claude --resume <id>` in that session's folder.
 ## Install
 
 ```sh
+brew tap mvmcjr/tap
+brew install mvmcjr/tap/find-my-session
+```
+
+Prebuilt binaries for Apple Silicon and x86_64 Linux; the tap tracks releases.
+Or build from source:
+
+```sh
 cargo install --path .
 ```
 
