@@ -32,7 +32,7 @@ fn real_main() -> Result<()> {
         emb.clone(),
         tx,
     );
-    if let Some((dir, id)) = tui::run(db, emb, rx)? {
+    if let Some((dir, id, _)) = tui::run(db, emb, rx)? {
         eprintln!(
             "fms: cannot run `claude`: {}",
             resume::exec_resume(&dir, &id)
