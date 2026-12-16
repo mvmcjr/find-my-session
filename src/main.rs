@@ -4,6 +4,10 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("fms {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if let Err(e) = real_main() {
         eprintln!("fms: {e:#}");
         std::process::exit(1);

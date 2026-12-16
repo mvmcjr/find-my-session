@@ -92,6 +92,10 @@ mod harness {
 
     impl Fms {
         pub fn start(env: &Env) -> Fms {
+            Fms::start_args(env, &[])
+        }
+
+        pub fn start_args(env: &Env, args: &[&str]) -> Fms {
             let pair = native_pty_system()
                 .openpty(PtySize {
                     rows: 30,
@@ -101,6 +105,9 @@ mod harness {
                 })
                 .unwrap();
             let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_fms"));
+            for a in args {
+                cmd.arg(a);
+            }
             cmd.env_clear();
             cmd.env("TERM", "xterm-256color");
             cmd.env("HOME", env.root.path());
@@ -456,6 +463,17 @@ fn tab_scrolls_through_the_whole_session() {
         !s.contains("needleword here"),
         "scrolled past the hit:\n{s}"
     );
+}
+
+#[test]
+fn version_flag_prints_version_and_exits_without_tui() {
+    let env = env_with_fixtures();
+    let f = Fms::start_args(&env, &["--version"]);
+    let (code, screen, alt) = f.wait_exit(T);
+    assert_eq!(code, 0);
+    assert!(!alt, "alternate screen (TUI) was used:\n{screen}");
+    let want = format!("fms {}", env!("CARGO_PKG_VERSION"));
+    assert!(screen.contains(&want), "expected {want:?} on:\n{screen}");
 }
 
 #[test]
