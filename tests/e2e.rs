@@ -292,6 +292,39 @@ fn folder_gone_does_not_resume() {
 }
 
 #[test]
+fn esc_prints_resume_command_for_selected_session() {
+    let env = env_with_fixtures();
+    let mut f = Fms::start(&env);
+    f.wait_for("PlayPort reconnect debugging", T);
+    std::thread::sleep(Duration::from_millis(100));
+    f.send("\x1b[B"); // Down onto PlayPort (aaaa); row 0 is the folder-gone Deploy
+    std::thread::sleep(Duration::from_millis(100));
+    f.send("\x1b");
+    let (code, screen, alt) = f.wait_exit(T);
+    assert_eq!(code, 0);
+    assert!(!alt, "TUI was left on screen");
+    let want = format!(
+        "cd {} && claude --resume aaaa",
+        env.path("work/proj").display()
+    );
+    assert!(screen.contains(&want), "missing {want:?} in\n{screen}");
+}
+
+#[test]
+fn esc_with_no_match_prints_nothing() {
+    let env = env_with_fixtures();
+    let mut f = Fms::start(&env);
+    f.wait_for("PlayPort reconnect debugging", T);
+    f.send("zebracorn");
+    f.wait_for("no matches", T);
+    std::thread::sleep(Duration::from_millis(100));
+    f.send("\x1b");
+    let (code, screen, _) = f.wait_exit(T);
+    assert_eq!(code, 0);
+    assert!(!screen.contains("claude --resume"), "{screen}");
+}
+
+#[test]
 fn esc_quits_and_restores_terminal() {
     let env = env_with_fixtures();
     let mut f = Fms::start(&env);

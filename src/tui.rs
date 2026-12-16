@@ -159,6 +159,15 @@ impl App {
         }
         rerun
     }
+    /// Copy-pasteable resume line for the selected row; no `cd` if its folder no longer resolves.
+    fn resume_cmd(&self) -> Option<String> {
+        let i = self.items.get(self.sel)?;
+        let cmd = format!("claude --resume {}", i.row.id);
+        Some(match &i.dir {
+            Some(d) => format!("cd {} && {cmd}", d.display()),
+            None => cmd,
+        })
+    }
     fn status(&self) -> String {
         self.msg
             .clone()
@@ -254,14 +263,19 @@ fn load_ctx(db: &Db, a: &mut App) {
 }
 
 /// Runs the UI; `Some((folder, session id))` means resume that session.
+/// Quitting with Esc/Ctrl-C prints the selected session's resume command to stdout.
 pub fn run(
     db: Db,
     emb: SharedEmbedder,
     rx: Receiver<Progress>,
 ) -> Result<Option<(PathBuf, String)>> {
     let mut term = ratatui::init();
-    let r = event_loop(&mut term, &db, &emb, &rx);
+    let mut quit = None;
+    let r = event_loop(&mut term, &db, &emb, &rx, &mut quit);
     ratatui::restore();
+    if let Some(cmd) = quit {
+        println!("{cmd}"); // copyable resume command (Esc/Ctrl-C)
+    }
     r
 }
 
@@ -270,6 +284,8 @@ fn event_loop(
     db: &Db,
     emb: &SharedEmbedder,
     rx: &Receiver<Progress>,
+    // on Esc/Ctrl-C: the resume command to print after the terminal is restored
+    quit_cmd: &mut Option<String>,
 ) -> Result<Option<(PathBuf, String)>> {
     let mut a = App::new();
     term.draw(|f| draw(f, &a))?; // first paint before any slow work
@@ -287,8 +303,14 @@ fn event_loop(
                 a.msg = None;
                 let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
                 match k.code {
-                    KeyCode::Esc => return Ok(None),
-                    KeyCode::Char('c') if ctrl => return Ok(None),
+                    KeyCode::Esc => {
+                        *quit_cmd = a.resume_cmd();
+                        return Ok(None);
+                    }
+                    KeyCode::Char('c') if ctrl => {
+                        *quit_cmd = a.resume_cmd();
+                        return Ok(None);
+                    }
                     KeyCode::Enter => {
                         search_typed(db, emb, &mut a, None); // Enter must act on the typed query, not the stale list
                         let r = |row: &SessionRow| {
@@ -672,6 +694,18 @@ mod tests {
         assert_eq!(a.msg.as_deref(), Some("folder no longer exists"));
         let mut e = App::new();
         assert!(matches!(e.enter(&r), Enter::Stay));
+    }
+
+    #[test]
+    fn resume_cmd_prints_cd_or_bare_or_nothing() {
+        let mut a = app2();
+        assert_eq!(
+            a.resume_cmd().as_deref(),
+            Some("cd /tmp && claude --resume a")
+        );
+        a.move_sel(1); // folder-gone row: no cd, bare command
+        assert_eq!(a.resume_cmd().as_deref(), Some("claude --resume b"));
+        assert_eq!(App::new().resume_cmd(), None);
     }
 
     #[test]
